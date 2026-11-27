@@ -143,7 +143,6 @@ import NewSwapHistory from "../screens/account/NewSwapHistory";
 import InternalWalletHistory from "../screens/account/InternalWalletHistory";
 import BuyPackage from "../screens/other/BuyPackage";
 import Futures from "../screens/Futures/FuturesNavigator";
-import FuturesTrade from "../screens/Futures/FuturesTrade";
 import FutureOrderHistory from "../screens/Futures/FutureOrderHistory";
 import TicketScreen from "../screens/supportSreen/TicketScreen";
 import { useTheme } from "../hooks/useTheme";
@@ -766,7 +765,7 @@ const MyAuthLoadingStack = () => {
       <Stack.Screen name={routes.LAUNCHPAD_SCREEN} component={Launchpad} />
       <Stack.Screen name={routes.LAUNCHPAD_DETAIL_SCREEN} component={LaunchpadDetail} />
       <Stack.Screen name={routes.REFER_AND_EARN_SCREEN} component={ReferAndEarn} />
-      <Stack.Screen name={routes.FUTURES_SCREEN} component={FuturesTrade} />
+      <Stack.Screen name={routes.FUTURES_SCREEN} component={Futures} />
     </Stack.Navigator>
   );
 };

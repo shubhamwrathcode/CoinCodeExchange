@@ -7,14 +7,14 @@ import {
   StyleSheet,
   Platform,
   Modal,
-  ScrollView,
+  Dimensions,
 } from 'react-native';
 import { KeyboardAwareScrollView } from '@codler/react-native-keyboard-aware-scroll-view';
 import { BlurView } from '@react-native-community/blur';
 import LinearGradient from 'react-native-linear-gradient';
-import { X, Info } from 'lucide-react-native';
-import RBSheet from 'react-native-raw-bottom-sheet';
-import { AppText, BOLD, FOURTEEN, MEDIUM, SEMI_BOLD, TEN, THIRTEEN, TWELVE } from '../../../common';
+import { X } from 'lucide-react-native';
+import AnimatedBottomSheet from '../../../common/AnimatedBottomSheet/AnimatedBottomSheet';
+import { AppText, BOLD, MEDIUM, SEMI_BOLD } from '../../../common';
 import { colors, darkTheme } from '../../../theme/colors';
 import {
   decNum,
@@ -26,6 +26,7 @@ import {
 } from '../../../helper/futuresUtils';
 
 const PCT_OPTIONS = [25, 50, 75, 100];
+const SHEET_HEIGHT = Math.min(580, Dimensions.get('window').height * 0.9);
 
 const FuturesClosePositionModal = ({
   visible,
@@ -34,15 +35,29 @@ const FuturesClosePositionModal = ({
   isDark = true,
   themeColors = {},
   loading = false,
-  pos,
+  pos: posProp,
   selectedCoin,
+  fieldError = null,
 }) => {
   const [orderType, setOrderType] = useState('MARKET');
   const [pct, setPct] = useState(100);
   const [qty, setQty] = useState('');
   const [price, setPrice] = useState('');
   const [confirmVisible, setConfirmVisible] = useState(false);
+  const [localError, setLocalError] = useState(null);
   const sheetRef = useRef(null);
+
+  useEffect(() => {
+    setLocalError(fieldError || null);
+  }, [fieldError]);
+
+  const errorText = (field) => (localError?.field === field ? localError.text : '');
+  const clearError = (field) => setLocalError((prev) => (prev?.field === field ? null : prev));
+
+  // Parent clears `pos` as soon as it hides the sheet; keep the last one so the close animation doesn't flash placeholder content.
+  const lastPosRef = useRef(posProp);
+  if (posProp) lastPosRef.current = posProp;
+  const pos = posProp || lastPosRef.current;
 
   const isLong = String(pos?.side ?? '').toUpperCase() === 'LONG' || String(pos?.side ?? '').toUpperCase() === 'BUY';
   const sideLabel = isLong ? 'Long' : 'Short';
@@ -76,6 +91,7 @@ const FuturesClosePositionModal = ({
 
   const applyPct = (p) => {
     setPct(p);
+    clearError('amount');
     if (holding <= 0) {
       setQty('');
       return;
@@ -86,20 +102,21 @@ const FuturesClosePositionModal = ({
   };
 
   useEffect(() => {
-    if (visible && holding > 0) {
+    if (visible) {
       setOrderType('MARKET');
+      setConfirmVisible(false);
+      setLocalError(null);
       setPrice(markPrice > 0 ? markPrice.toFixed(getDecimalPlaces(tickSize)) : '');
       applyPct(100);
       sheetRef.current?.open();
-    } else if (!visible) {
+    } else {
       sheetRef.current?.close();
     }
-  }, [visible, holding, markPrice, stepSize, tickSize]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, posProp]);
 
   const handleSheetClose = () => {
-    if (!loading) {
-      onClose();
-    }
+    onClose();
   };
 
   const estValue = useMemo(() => {
@@ -111,13 +128,13 @@ const FuturesClosePositionModal = ({
 
   const canSubmit = useMemo(() => {
     const q = decNum(qty);
-    if (q <= 0 || q > holding) return false;
+    if (!(q > 0)) return false;
     if (orderType === 'LIMIT') {
       const p = decNum(price);
-      if (p <= 0) return false;
+      if (!(p > 0)) return false;
     }
     return true;
-  }, [qty, price, orderType, holding]);
+  }, [qty, price, orderType]);
 
   const requestConfirm = () => {
     if (!canSubmit) return;
@@ -135,6 +152,7 @@ const FuturesClosePositionModal = ({
     onConfirm({
       position_id: pos?._id || pos?.id || pos?.position_id,
       symbol: pos?.symbol,
+      orderType,
       order_type: orderType,
       quantity: q,
       price: p,
@@ -152,47 +170,14 @@ const FuturesClosePositionModal = ({
 
   return (
     <>
-      <RBSheet
+      <AnimatedBottomSheet
         ref={sheetRef}
-        keyboardAvoidingViewEnabled={Platform.OS === 'ios'}
-        customModalProps={{ statusBarTranslucent: true }}
-        closeOnDragDown={!loading}
-        closeOnPressMask={!loading}
+        isDark={isDark}
+        sheetHeight={SHEET_HEIGHT}
+        dismissDisabled={loading}
         onClose={handleSheetClose}
-        height={580}
-        animationType="fade"
-        openDuration={250}
-        closeDuration={200}
-        customStyles={{
-          wrapper: { backgroundColor: 'rgba(0, 0, 0, 0.75)' },
-          draggableIcon: {
-            backgroundColor: 'rgba(255, 255, 255, 0.2)',
-            width: 40,
-            marginTop: 10,
-          },
-          container: {
-            borderTopLeftRadius: 24,
-            borderTopRightRadius: 24,
-            borderTopWidth: 1,
-            borderLeftWidth: 1,
-            borderRightWidth: 1,
-            borderColor: 'rgba(255, 255, 255, 0.12)',
-            paddingHorizontal: 16,
-            paddingTop: 10,
-            paddingBottom: 24,
-            backgroundColor: 'transparent',
-            overflow: 'hidden',
-          },
-        }}
       >
-        {/* Glassmorphic Background matching Spot.jsx */}
-        <BlurView
-          style={StyleSheet.absoluteFill}
-          blurType="light"
-          blurAmount={20}
-          reducedTransparencyFallbackColor="#111214"
-        />
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: isDark ? 'rgba(10, 12, 16, 0.72)' : 'rgba(255, 255, 255, 0.88)' }]} />
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: isDark ? '#0A0C10' : '#FFFFFF' }]} />
         {isDark && (
           <>
             <LinearGradient
@@ -216,8 +201,13 @@ const FuturesClosePositionModal = ({
             />
           </>
         )}
+        <View
+          pointerEvents="none"
+          style={[styles.sheetBorder, { borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.08)' }]}
+        />
 
-        <View style={{ flex: 1 }}>
+        <View style={styles.sheetContent}>
+          <View style={[styles.dragHandle, { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.2)' : 'rgba(0, 0, 0, 0.15)' }]} />
           {/* Header */}
           <View
             style={{
@@ -251,7 +241,9 @@ const FuturesClosePositionModal = ({
             </View>
 
             <TouchableOpacity
-              onPress={() => sheetRef.current?.close()}
+              onPress={() => {
+                if (!loading) sheetRef.current?.close();
+              }}
               hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
               style={{
                 padding: 4,
@@ -293,7 +285,7 @@ const FuturesClosePositionModal = ({
                   borderColor: 'rgba(10, 168, 197, 0.55)',
                 }}
                 activeOpacity={0.8}
-                onPress={() => setOrderType('MARKET')}
+                onPress={() => { setOrderType('MARKET'); setLocalError(null); }}
               >
                 <AppText
                   style={{
@@ -318,7 +310,7 @@ const FuturesClosePositionModal = ({
                   borderColor: 'rgba(10, 168, 197, 0.55)',
                 }}
                 activeOpacity={0.8}
-                onPress={() => setOrderType('LIMIT')}
+                onPress={() => { setOrderType('LIMIT'); setLocalError(null); }}
               >
                 <AppText
                   style={{
@@ -347,7 +339,7 @@ const FuturesClosePositionModal = ({
                     flexDirection: 'row',
                     alignItems: 'center',
                     borderWidth: 1,
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.08)',
+                    borderColor: errorText('price') ? FIELD_ERROR_COLOR : (isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.08)'),
                   }}
                 >
                   <TextInput
@@ -357,10 +349,14 @@ const FuturesClosePositionModal = ({
                     keyboardType="decimal-pad"
                     value={price}
                     editable={!loading}
-                    onChangeText={(val) => setPrice(sanitizeIncrementInput(val, tickSize))}
+                    onChangeText={(val) => {
+                      clearError('price');
+                      setPrice(sanitizeIncrementInput(val, tickSize));
+                    }}
                   />
                   <AppText style={{ color: isDark ? '#8E95A3' : '#6B7280', fontSize: 13 }}>{quoteAsset}</AppText>
                 </View>
+                {errorText('price') ? <AppText weight={MEDIUM} style={styles.fieldError}>{errorText('price')}</AppText> : null}
               </View>
             )}
 
@@ -420,8 +416,8 @@ const FuturesClosePositionModal = ({
                 flexDirection: 'row',
                 alignItems: 'center',
                 borderWidth: 1,
-                borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.08)',
-                marginBottom: 16,
+                borderColor: errorText('amount') ? FIELD_ERROR_COLOR : (isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.08)'),
+                marginBottom: errorText('amount') ? 0 : 16,
               }}
             >
               <TextInput
@@ -433,6 +429,7 @@ const FuturesClosePositionModal = ({
                 editable={!loading}
                 onChangeText={(val) => {
                   setPct(null);
+                  clearError('amount');
                   setQty(sanitizeIncrementInput(val, stepSize));
                 }}
                 onBlur={() => setQty(snapAndCapCloseQty(qty, stepSize, holding))}
@@ -442,6 +439,9 @@ const FuturesClosePositionModal = ({
                 <AppText style={{ color: primaryThemeColor, fontSize: 13 }} weight={BOLD}>Max</AppText>
               </TouchableOpacity>
             </View>
+            {errorText('amount') ? (
+              <AppText weight={MEDIUM} style={[styles.fieldError, { marginBottom: 16 }]}>{errorText('amount')}</AppText>
+            ) : null}
 
             {/* Grouped Stats Card */}
             <View
@@ -525,7 +525,7 @@ const FuturesClosePositionModal = ({
             </TouchableOpacity>
           </KeyboardAwareScrollView>
         </View>
-      </RBSheet>
+      </AnimatedBottomSheet>
 
       {/* Centered Confirm Dialog */}
       <Modal
@@ -553,13 +553,24 @@ const FuturesClosePositionModal = ({
               },
             ]}
           >
-            <BlurView
-              style={StyleSheet.absoluteFill}
-              blurType="light"
-              blurAmount={20}
-              reducedTransparencyFallbackColor="#111214"
+            {Platform.OS === 'ios' ? (
+              <BlurView
+                style={StyleSheet.absoluteFill}
+                blurType="light"
+                blurAmount={20}
+                reducedTransparencyFallbackColor="#111214"
+              />
+            ) : null}
+            <View
+              style={[
+                StyleSheet.absoluteFill,
+                {
+                  backgroundColor: isDark
+                    ? (Platform.OS === 'ios' ? 'rgba(10, 12, 16, 0.78)' : '#0E1116')
+                    : (Platform.OS === 'ios' ? 'rgba(255, 255, 255, 0.90)' : '#FFFFFF'),
+                },
+              ]}
             />
-            <View style={[StyleSheet.absoluteFill, { backgroundColor: isDark ? 'rgba(10, 12, 16, 0.78)' : 'rgba(255, 255, 255, 0.90)' }]} />
             {isDark && (
               <>
                 <LinearGradient
@@ -641,7 +652,37 @@ const FuturesClosePositionModal = ({
   );
 };
 
+const FIELD_ERROR_COLOR = '#f6465d';
+
 const styles = StyleSheet.create({
+  fieldError: {
+    color: FIELD_ERROR_COLOR,
+    fontSize: 12,
+    lineHeight: 16,
+    marginTop: 6,
+    marginHorizontal: 2,
+  },
+  sheetBorder: {
+    ...StyleSheet.absoluteFillObject,
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    borderTopWidth: 1,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+  },
+  sheetContent: {
+    flex: 1,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 24,
+  },
+  dragHandle: {
+    width: 40,
+    height: 5,
+    borderRadius: 3,
+    alignSelf: 'center',
+    marginBottom: 10,
+  },
   confirmWrap: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.75)',
@@ -658,4 +699,20 @@ const styles = StyleSheet.create({
   },
 });
 
-export default FuturesClosePositionModal;
+// FuturesTrade re-renders on every socket tick and hands down a fresh `selectedCoin`; only re-render for fields this sheet reads.
+const propsAreEqual = (prev, next) =>
+  prev.visible === next.visible &&
+  prev.loading === next.loading &&
+  prev.isDark === next.isDark &&
+  prev.pos === next.pos &&
+  prev.themeColors === next.themeColors &&
+  prev.onClose === next.onClose &&
+  prev.onConfirm === next.onConfirm &&
+  prev.fieldError === next.fieldError &&
+  prev.selectedCoin?.symbol === next.selectedCoin?.symbol &&
+  prev.selectedCoin?.base_asset === next.selectedCoin?.base_asset &&
+  prev.selectedCoin?.margin_asset === next.selectedCoin?.margin_asset &&
+  getStepSize(prev.selectedCoin) === getStepSize(next.selectedCoin) &&
+  getTickSize(prev.selectedCoin) === getTickSize(next.selectedCoin);
+
+export default React.memo(FuturesClosePositionModal, propsAreEqual);

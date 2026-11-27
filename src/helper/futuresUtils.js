@@ -245,6 +245,14 @@ export function getMaxNotionalAtLeverage(tiers, selectedLeverage) {
     return maxNotional;
 }
 
+/** Max base-asset quantity at a leverage for a given price. */
+export function getMaxQuantityAtLeverage(leverageTiers, selectedLeverage, price) {
+    const maxNotional = getMaxNotionalAtLeverage(leverageTiers, selectedLeverage);
+    const p = Number(price);
+    if (!Number.isFinite(p) || p <= 0 || maxNotional === Infinity) return null;
+    return maxNotional / p;
+}
+
 export function getTierLeverageButtons(leverageTiers, maxLeverage = 125) {
     const maxLev = Number(maxLeverage) || 125;
     if (!Array.isArray(leverageTiers) || leverageTiers.length === 0) {
@@ -259,15 +267,50 @@ export function getTierLeverageButtons(leverageTiers, maxLeverage = 125) {
     return arr.length ? arr : [1, maxLev];
 }
 
+/**
+ * Contract fee rates are fractions (0.0002 = 0.02%).
+ * ×100 only for the label. Missing / non-numeric → "---".
+ * A maker rebate can be negative (-0.0001 → "-0.01%").
+ */
+export function formatFuturesFeePercent(fraction) {
+    const n = Number(fraction);
+    if (!Number.isFinite(n)) return "---";
+    const text = (n * 100).toFixed(8).replace(/\.?0+$/, "");
+    return `${text || "0"}%`;
+}
+
+/**
+ * Socket taker_fee_rate is a percent (0.058 → 0.058%).
+ * Returns the decimal fraction used in margin math (0.00058).
+ */
 export function resolveTakerFeeRate(contract) {
     if (!contract) return 0;
     const rate = Number(contract.taker_fee_rate);
-    if (Number.isFinite(rate) && rate >= 0) return rate;
+    if (Number.isFinite(rate) && rate >= 0) return rate / 100;
     const pct = Number(contract.taker_fee);
     if (Number.isFinite(pct) && pct >= 0) return pct / 100;
     return 0;
 }
 
+/**
+ * Margin required to open a position: notional × (1/leverage + decimal taker fee).
+ * takerFeeRate is a fraction (0.00058), not the socket percent (0.058).
+ * Inverse of computeMaxOpenNotional — same formula used for Max sizing.
+ */
+export function computeFuturesOrderMargin(notional, leverage, takerFeeRate = 0) {
+    const n = Number(notional);
+    const lev = Math.max(1, Number(leverage) || 1);
+    const fee = Number(takerFeeRate);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    const feeVal = Number.isFinite(fee) && fee >= 0 ? fee : 0;
+    return n * (1 / lev + feeVal);
+}
+
+/**
+ * Max position notional (USDT) from socket effective_available:
+ *   maxNotionalUsdt = avail / (1/leverage + decimal taker fee)
+ * takerFeeRate is a fraction (0.00058 for a 0.058% socket rate).
+ */
 export function computeMaxOpenNotional(effectiveAvailable, leverage, takerFeeRate) {
     const avail = Number(effectiveAvailable);
     const lev = Math.max(1, Number(leverage) || 1);
@@ -277,6 +320,50 @@ export function computeMaxOpenNotional(effectiveAvailable, leverage, takerFeeRat
     const denom = 1 / lev + feeVal;
     if (denom <= 0) return 0;
     return avail / denom;
+}
+
+export function isFuturesLeverageRejectionMessage(msg) {
+    const s = String(msg ?? "").toLowerCase();
+    return (
+        s.includes("maximum allowable quantity") ||
+        s.includes("exceeding the maximum") ||
+        s.includes("leverage level") ||
+        (s.includes("position size") && s.includes("leverage"))
+    );
+}
+
+export function roundQtyDownToStep(qty, stepSize) {
+    const q = Number(qty);
+    const step = Number(stepSize);
+    if (!Number.isFinite(q) || q <= 0) return 0;
+    if (!Number.isFinite(step) || step <= 0) return q;
+    const prec = getDecimalPlaces(step);
+    const steps = Math.floor(q / step + 1e-12);
+    return parseFloat((steps * step).toFixed(prec));
+}
+
+/** Max base qty for a notional at a price, capped by the leverage tier and max_order_qty. */
+export function computeMaxOpenQtyBtc(maxNotionalUsdt, markPrice, {
+    leverageTiers = [],
+    leverage = 1,
+    maxOrderQty,
+    stepSize,
+} = {}) {
+    const notional = Number(maxNotionalUsdt);
+    const p = Number(markPrice);
+    const lev = Math.max(1, Number(leverage) || 1);
+    if (!Number.isFinite(notional) || notional <= 0 || !Number.isFinite(p) || p <= 0) return 0;
+
+    let maxQty = notional / p;
+    const tierCap = getMaxQuantityAtLeverage(leverageTiers, lev, p);
+    if (tierCap != null && Number.isFinite(tierCap) && tierCap > 0) {
+        maxQty = Math.min(maxQty, tierCap);
+    }
+    const orderCap = Number(maxOrderQty);
+    if (Number.isFinite(orderCap) && orderCap > 0) {
+        maxQty = Math.min(maxQty, orderCap);
+    }
+    return roundQtyDownToStep(maxQty, stepSize);
 }
 
 export function decNum(val) {

@@ -24,6 +24,7 @@ const MarginHeaderDropdowns = ({
   coinBalance = {},
   crossAccount,
   currencyData = {},
+  marginAccount,
   formatTotal,
   price,
   buy_price,
@@ -46,7 +47,10 @@ const MarginHeaderDropdowns = ({
   );
 
   const minLeverage = currencyData?.margin_config?.min_leverage ?? 1;
-  const maxLeverage = (isCross ? crossAccount?.max_leverage : null) ?? currencyData?.margin_config?.max_leverage ?? 10;
+  const maxLeverage = (isCross ? crossAccount?.max_leverage : null)
+    ?? marginAccount?.max_leverage
+    ?? currencyData?.margin_config?.max_leverage
+    ?? 10;
 
   const allowedLeveragesRaw = isCross
     ? currencyData?.margin_config?.cross_allowed_leverages

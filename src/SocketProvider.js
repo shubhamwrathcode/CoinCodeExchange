@@ -20,6 +20,7 @@ import {
 } from "./slices/homeSlice";
 import { setLoading } from "./slices/authSlice";
 import { socketService } from "./services/socket/SocketService";
+import { exchangeDataStore, futuresDataStore, futuresPriceStore } from "./services/socket/socketLiveStore";
 import { normalizeOrderbookOrders } from "./helper/futuresUtils";
 import { USER_TOKEN_KEY } from "./helper/Constants";
 
@@ -98,6 +99,7 @@ export const SocketProvider = ({ children }) => {
       return;
     }
     currentExchangeSubscription.current = subKey;
+    exchangeDataStore.set(null);
     const payload = {
       base_currency_id: baseCurrencyId,
       quote_currency_id: quoteCurrencyId,
@@ -113,6 +115,7 @@ export const SocketProvider = ({ children }) => {
   const unsubscribeFromExchange = useCallback((baseCurrencyId, quoteCurrencyId) => {
     currentExchangeSubscription.current = null;
     pendingSubscriptions.current.exchange = null;
+    exchangeDataStore.set(null);
     if (socketService.getSocket()?.connected && baseCurrencyId != null && quoteCurrencyId != null) {
       socketService.emit("exchange:unsubscribe", {
         base_currency_id: baseCurrencyId,
@@ -277,6 +280,9 @@ export const SocketProvider = ({ children }) => {
         const data = pendingExchangeData;
         pendingExchangeData = null;
         lastExchangeFlush = Date.now();
+        // Live exchange payload for Spot hydrate (useExchangeData / exchangeDataStore).
+        exchangeDataStore.set(data);
+        setExchangeData(data);
         dispatch(setCoinData(data));
         dispatch(setSocketLoading(false));
         dispatch(setLoading(false));
@@ -309,6 +315,7 @@ export const SocketProvider = ({ children }) => {
       const flushFuturesData = () => {
         if (!pendingFuturesData) return;
         futuresDataRef.current = pendingFuturesData;
+        futuresDataStore.set(pendingFuturesData);
         dispatch(setFuturesData(pendingFuturesData));
         pendingFuturesData = null;
       };
@@ -326,12 +333,19 @@ export const SocketProvider = ({ children }) => {
         }
       };
 
+      const handleFuturesPrice = (data) => {
+        if (!data) return;
+        futuresPriceStore.set(data);
+        setFuturesPrice(data);
+      };
+
       handlersRef.current = {
         handleConnect,
         handleDisconnect,
         handleMarketUpdate,
         handleExchangeUpdate,
         handleFuturesUpdate,
+        handleFuturesPrice,
       };
       socketService.onConnect(handleConnect);
       socketService.onDisconnect(handleDisconnect);
@@ -339,9 +353,7 @@ export const SocketProvider = ({ children }) => {
       socketService.on("exchange:update", handleExchangeUpdate);
       socketService.on("message", handleExchangeUpdate);
       socketService.on("futures:update", handleFuturesUpdate);
-      socketService.on("futures:price", (data) => {
-        if (data) setFuturesPrice(data);
-      });
+      socketService.on("futures:price", handleFuturesPrice);
 
       if (socketService.getIsConnected()) {
         handleConnect();
@@ -377,7 +389,9 @@ export const SocketProvider = ({ children }) => {
         socketService.offDisconnect(h.handleDisconnect);
         socketService.off("market:update", h.handleMarketUpdate);
         socketService.off("exchange:update", h.handleExchangeUpdate);
+        socketService.off("message", h.handleExchangeUpdate);
         socketService.off("futures:update", h.handleFuturesUpdate);
+        socketService.off("futures:price", h.handleFuturesPrice);
         handlersRef.current = null;
       }
     };

@@ -726,6 +726,27 @@ export default (appOperation: AppOperation) => ({
     if (params.to) p.append("to", params.to);
     return appOperation.get(`futures/positions/history?${p.toString()}`, undefined, undefined, CUSTOMER_TYPE);
   },
+  futuresSymbolSettings: (symbol: string) =>
+    appOperation.get(
+      `futures/symbol-settings?symbol=${encodeURIComponent(String(symbol ?? '').trim())}`,
+      undefined,
+      undefined,
+      CUSTOMER_TYPE,
+    ),
+  futuresMarginType: (data: { symbol: string; margin_mode: 'ISOLATED' | 'CROSS' }) =>
+    appOperation.post('futures/margin-type', data, CUSTOMER_TYPE),
+  futuresSetLeverage: (data: { symbol: string; leverage: number }) =>
+    appOperation.post(
+      'futures/leverage',
+      { symbol: data.symbol, leverage: Number(data.leverage) },
+      CUSTOMER_TYPE,
+    ),
+  futuresLeverageMarginBatch: (data: {
+    symbols?: string[];
+    all_symbols?: boolean;
+    leverage?: number;
+    margin_mode?: 'ISOLATED' | 'CROSS';
+  }) => appOperation.post('futures/leverage-margin/batch', data, CUSTOMER_TYPE),
   futuresPlaceOrder: (payload: any) =>
     appOperation.post('futures/orders', payload, CUSTOMER_TYPE),
   futuresOpenOrders: (params: { symbol?: string; skip?: number; limit?: number } = {}) => {
@@ -1287,4 +1308,18 @@ export default (appOperation: AppOperation) => ({
     appOperation.get('user/cdd', undefined, undefined, CUSTOMER_TYPE),
   cddSubmit: (data: any) =>
     appOperation.put('user/cdd', data, CUSTOMER_TYPE),
+
+  /**
+   * VIP fee rates for trade forms.
+   * Spot/options fees are percents. Futures fees are fractions (0.0002 = 0.02%).
+   */
+  getMyVip: (product?: 'spot' | 'futures' | 'options') =>
+    appOperation.get(
+      'user/vip',
+      product === 'futures' || product === 'spot' || product === 'options'
+        ? { product }
+        : undefined,
+      undefined,
+      CUSTOMER_TYPE,
+    ),
 });

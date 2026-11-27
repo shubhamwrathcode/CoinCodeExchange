@@ -5,11 +5,13 @@ import moment from 'moment';
 import { useNavigation } from '@react-navigation/native';
 import SimpleToast from 'react-native-simple-toast';
 
-import { BOLD, fontFamilyMedium, fontFamilySemiBold, MEDIUM, SEMI_BOLD } from '../../../theme/typography';
+import { fontFamilyMedium, fontFamilySemiBold } from '../../../theme/typography';
 import { colors } from '../../../theme/colors';
+import { amountLimitLabel, isMultipleOfIncrement, parseMinNotionalValue } from '../../../helper/orderQtyPrecision';
 import { decNum, capDecStr, computePosition, computeClosedPosition, snapAndCapCloseQty, snapToIncrementInput, formatLiqFee, formatFuturesTs, pickOpenedTs, pickClosedTs, openFuturesHistoryDetail, fmtFuturesQty, fmtFuturesPrice, fmtFuturesUsdt, fmtFuturesPct, computeTradeHistoryItem, formatFuturesOrderType, getFuturesOrderDisplayPrice, getFuturesOrderTriggerText } from '../../../helper/futuresUtils';
+import { futuresPlaceOutcome, futuresStatusMessage } from '../../../helper/futuresOrderStatus';
 import { right_ic, NO_NOTIFICATION_ICON, filterIcon, editnew } from '../../../helper/ImageAssets';
-import { AppText, FOURTEEN, TEN, THIRTEEN, TWELVE } from '../../../common';
+import { AppText, BOLD, FOURTEEN, MEDIUM, SEMI_BOLD, TEN, THIRTEEN, TWELVE } from '../../../common';
 import HistorySectionLoader, { LOADER_MIN_HEIGHT } from '../../../common/HistorySectionLoader/HistorySectionLoader';
 import { SwipeListView } from 'react-native-swipe-list-view';
 import FuturesCancelModal from './FuturesCancelModal';
@@ -67,6 +69,8 @@ const FuturesHistorySection = ({
   const [closeModalVisible, setCloseModalVisible] = React.useState(false);
   const [posToClose, setPosToClose] = React.useState(null);
   const [closeLoading, setCloseLoading] = React.useState(false);
+  /** Close-sheet inline error: { field: "amount" | "price", text }. */
+  const [closeFieldError, setCloseFieldError] = React.useState(null);
   const closeInFlightRef = useRef(false);
   const posToCloseRef = useRef(null);
   const [closingIds, setClosingIds] = React.useState({});
@@ -176,13 +180,22 @@ const FuturesHistorySection = ({
       setCloseLoading(false);
     };
 
+    const failField = (field, text) => {
+      setCloseFieldError({ field, text });
+      unlock();
+    };
+
     const fullQty = decNum(pos.quantity ?? pos.computedQty);
     if (!Number.isFinite(fullQty) || fullQty <= 0) {
-      SimpleToast.show('Invalid position size');
-      unlock();
+      failField('amount', 'Enter amount');
       return;
     }
 
+    const contract = selectedCoin?.symbol === pos.symbol ? selectedCoin : null;
+    const closeBaseCc = pos?.base_currency
+      || contract?.base_currency
+      || (String(pos.symbol || '').includes('USDT') ? String(pos.symbol).split('USDT')[0].replace(/[^A-Za-z0-9]/g, '') : '')
+      || 'BTC';
     const stepSize = Number(selectedCoin?.step_size) || 0.001;
     const tickSize = Number(selectedCoin?.tick_size) || 0.01;
     const snappedQtyStr =
@@ -190,8 +203,15 @@ const FuturesHistorySection = ({
       snapAndCapCloseQty(String(fullQty), stepSize, fullQty);
     const qty = decNum(snappedQtyStr);
     if (!Number.isFinite(qty) || qty <= 0) {
-      SimpleToast.show('Please enter a valid quantity');
-      unlock();
+      failField('amount', 'Enter amount');
+      return;
+    }
+    if (qty > fullQty + 1e-12) {
+      failField('amount', amountLimitLabel('Max', fullQty, stepSize, closeBaseCc));
+      return;
+    }
+    if (!isMultipleOfIncrement(qty, stepSize)) {
+      failField('amount', 'Invalid amount');
       return;
     }
 
@@ -210,20 +230,44 @@ const FuturesHistorySection = ({
         : { reduce_only: true, quantity: String(qty) }),
     };
 
+    const minNotional = parseMinNotionalValue(contract?.min_notional, 0);
     if (orderType === 'LIMIT') {
       const snappedPrice = snapToIncrementInput(String(price ?? ''), tickSize);
       const priceVal = decNum(snappedPrice);
       if (!Number.isFinite(priceVal) || priceVal <= 0) {
-        SimpleToast.show('Please enter a valid price');
-        unlock();
+        failField('price', 'Enter price');
+        return;
+      }
+      if (!isMultipleOfIncrement(priceVal, tickSize)) {
+        failField('price', 'Invalid price');
+        return;
+      }
+      if (minNotional > 0 && priceVal * qty < minNotional) {
+        failField('amount', amountLimitLabel('Min', minNotional / priceVal, stepSize, closeBaseCc));
         return;
       }
       payload.price = String(priceVal);
+    } else {
+      const markPx = decNum(pos.mark_price ?? pos.computedMark) || Number(selectedCoin?.mark_price) || 0;
+      if (minNotional > 0 && markPx > 0 && markPx * qty < minNotional) {
+        failField('amount', amountLimitLabel('Min', minNotional / markPx, stepSize, closeBaseCc));
+        return;
+      }
     }
+    setCloseFieldError(null);
 
     try {
       const result = await appOperation.customer?.futuresPlaceOrder(payload);
       if (result?.success) {
+        const orderData = result?.data?.order ?? result?.data;
+        const outcome = futuresPlaceOutcome(orderData);
+
+        if (outcome.kind === 'none') {
+          // Nothing closed — keep modal open; position unchanged
+          SimpleToast.show(outcome.message);
+          return;
+        }
+
         if (posKey) {
           closingIdsRef.current[posKey] = true;
           setClosingIds((prev) => ({ ...prev, [posKey]: true }));
@@ -239,9 +283,15 @@ const FuturesHistorySection = ({
             delete closingTimersRef.current[posKey];
           }, 10000);
         }
-        SimpleToast.show(
-          result?.message || (orderType === 'MARKET' ? 'Position close order placed' : 'Limit close order placed')
-        );
+
+        if (outcome.kind === 'partial') {
+          SimpleToast.show(outcome.message);
+        } else {
+          SimpleToast.show(
+            orderType === 'MARKET' ? 'Position close order placed' : 'Limit close order placed'
+          );
+        }
+
         setCloseModalVisible(false);
         setPosToClose(null);
         posToCloseRef.current = null;
@@ -260,6 +310,18 @@ const FuturesHistorySection = ({
       unlock();
     }
   };
+
+  const executeClosePositionRef = useRef(executeClosePosition);
+  executeClosePositionRef.current = executeClosePosition;
+  const handleClosePositionConfirm = React.useCallback(
+    (args) => executeClosePositionRef.current(args),
+    []
+  );
+  const handleClosePositionDismiss = React.useCallback(() => {
+    if (closeInFlightRef.current) return;
+    setCloseModalVisible(false);
+    setPosToClose(null);
+  }, []);
 
   const EmptyState = () => (
     <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 35, minHeight: LOADER_MIN_HEIGHT }}>
@@ -374,6 +436,7 @@ const FuturesHistorySection = ({
               };
               posToCloseRef.current = nextPos;
               setPosToClose(nextPos);
+              setCloseFieldError(null);
               setCloseModalVisible(true);
             }}
             disabled={closeLoading || !!closingIds[String(pos._id || pos.symbol || '')]}
@@ -842,6 +905,26 @@ const FuturesHistorySection = ({
               {String(order.status || "—").toUpperCase()}
             </AppText>
           </View>
+          {(() => {
+            const reason = futuresStatusMessage(order);
+            if (!reason) return null;
+            return (
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+                <AppText type={FOURTEEN} style={{ color: isDark ? "#8E8E93" : "#666666", fontFamily: fontFamilySemiBold }}>Reason</AppText>
+                <AppText
+                  type={FOURTEEN}
+                  style={{
+                    color: themeColors.secondaryText || (isDark ? "#8E8E93" : "#666666"),
+                    fontFamily: fontFamilyMedium,
+                    flex: 1,
+                    textAlign: "right",
+                  }}
+                >
+                  {reason}
+                </AppText>
+              </View>
+            );
+          })()}
         </View>
       </TouchableOpacity>
     );
@@ -960,12 +1043,9 @@ const FuturesHistorySection = ({
           loading={closeLoading}
           pos={posToClose}
           selectedCoin={selectedCoin}
-          onClose={() => {
-            if (closeLoading) return;
-            setCloseModalVisible(false);
-            setPosToClose(null);
-          }}
-          onConfirm={executeClosePosition}
+          onClose={handleClosePositionDismiss}
+          onConfirm={handleClosePositionConfirm}
+          fieldError={closeFieldError}
         />
 
         <FuturesAdjustMarginModal

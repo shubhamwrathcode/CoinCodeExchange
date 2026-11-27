@@ -5,29 +5,23 @@ import FastImage from 'react-native-fast-image';
 import Svg, { Path, Circle } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
-import { BlurView } from '@react-native-community/blur';
 import { TrendingUp, ShoppingCart, Target, Check, Circle as LucideCircle, Gem, X, Info } from 'lucide-react-native';
 import { useIsFocused, useNavigation, useRoute } from '@react-navigation/native';
 import { useDispatch, useSelector } from 'react-redux';
 import RBSheet from 'react-native-raw-bottom-sheet';
 import AnimatedBottomSheet from '../../common/AnimatedBottomSheet/AnimatedBottomSheet';
 import FuturePairList from './FuturePairList';
-import FutureChartScreen from './FutureChartScreen';
 import { useFuturesSocket } from './useFuturesSocket';
-import { AppText, BOLD, MEDIUM, SEMI_BOLD, TWELVE, FOURTEEN, SIXTEEN, TEN, THIRTEEN, Button } from '../../shared';
+import FuturesFundingTicker from './components/FuturesFundingTicker';
+import { AppText, BOLD, MEDIUM, SEMI_BOLD, TWELVE, FOURTEEN, SIXTEEN, TEN, THIRTEEN } from '../../shared';
 import { useTheme } from '../../hooks/useTheme';
 import { colors, darkTheme } from '../../theme/colors';
 import ToggleSwitch from '../../common/ToggleSwitch';
 import PercentQuickSelect from '../../shared/components/PercentQuickSelect';
 import {
-  back_ic,
   downIcon,
   printIcon,
   INFO,
-  limitTrade,
-  market_ic,
-  spotLimitTrade,
-  spotMarket,
   tick,
   REMOVE,
   closeIcon,
@@ -37,16 +31,12 @@ import {
   order_1,
   order_2,
   order_3,
-  NO_NOTIFICATION_ICON,
-  right_ic,
-  defaultTrade,
-  historyIcon
 } from '../../helper/ImageAssets';
 import { fontFamilyMedium, fontFamilySemiBold } from '../../theme/typography';
 import {
   computeFuturesLeverageStats,
+  getMaxQuantityAtLeverage,
   formatPriceByTick,
-  formatQtyByStep,
   getDecimalPlaces,
   getOrderBookAggOptionsForPair,
   aggregateOrderBookRows,
@@ -55,10 +45,28 @@ import {
   getStepSize,
   sanitizeIncrementInput,
   resolveTakerFeeRate,
+  computeFuturesOrderMargin,
   computeMaxOpenNotional,
   computePosition,
-  computeClosedPosition
+  computeClosedPosition,
+  computeMaxOpenQtyBtc,
+  getMaxNotionalAtLeverage,
+  isFuturesLeverageRejectionMessage,
+  roundQtyDownToStep,
 } from '../../helper/futuresUtils';
+import {
+  futuresPlaceOutcome,
+  isFuturesTerminalOrder,
+} from '../../helper/futuresOrderStatus';
+import {
+  amountLimitLabel,
+  buildAmountHint,
+  effectiveOrderMinimum,
+  formatDecimalString,
+  isMultipleOfIncrement,
+  parseMinNotionalValue,
+} from '../../helper/orderQtyPrecision';
+import { blurFocusedInputOnOutsideTouch } from '../../helper/blurOnOutsideTouch';
 import moment from 'moment';
 import FuturesHistorySection from './components/FuturesHistorySection';
 import { LogBox } from 'react-native';
@@ -71,55 +79,29 @@ import { CUSTOMER_TYPE } from '../../appOperation/types';
 import SimpleToast from 'react-native-simple-toast';
 import NavigationService from '../../navigation/NavigationService';
 import { NAVIGATION_AUTH_STACK, KYC_STATUS_SCREEN, LOGIN_SCREEN } from '../../navigation/routes';
-import { showError } from '../../helper/logger';
+import { showError, alertErrorMessage, alertSuccessMessage } from '../../helper/logger';
+import {
+  toApiMarginMode,
+  toUiMarginMode,
+  toUiLeverage,
+  formatFuturesSymbolMarginError,
+  isMarginModeLocked,
+  summarizeLeverageMarginBatch,
+  formatBatchAdjustTrail,
+} from './futuresSymbolMarginHelpers';
+import FuturesLeverageSlider from './FuturesLeverageSlider';
+import { resolveTradeFeeLabel, useVipTradeFees } from '../../helper/vipTradeFees';
+import FuturesBatchAdjustDrawer from './FuturesBatchAdjustDrawer';
+import AdjustLeverageSheet from './AdjustLeverageSheet';
 import {
   futuresErrSelectPair,
-  futuresErrInvalidSize,
-  futuresErrPriceForValue,
-  futuresErrInvalidLimitPrice,
-  futuresErrInvalidTrigger,
   futuresErrGeneric,
   formatFuturesApiError,
-  futuresErrTpBuy,
-  futuresErrTpSell,
-  futuresErrSlBuy,
-  futuresErrSlSell,
 } from './futuresOrderMessages';
 
-LogBox.ignoreLogs([
-  'VirtualizedLists should never be nested inside plain ScrollViews',
-  'useInsertionEffect must not schedule updates'
-]);
+LogBox.ignoreLogs(['VirtualizedLists should never be nested inside plain ScrollViews']);
 
 const { width: Width, height: Height } = Dimensions.get('window');
-
-function getLeverageOptions(maxLeverage) {
-  const max = Math.max(1, Number(maxLeverage) || 125);
-  let milestones = [];
-  if (max <= 10) {
-    milestones = [1, 2, 3, 5, 10];
-  } else if (max <= 20) {
-    milestones = [2, 3, 5, 10, 15, 20];
-  } else if (max <= 50) {
-    milestones = [5, 10, 15, 20, 25, 50];
-  } else if (max <= 75) {
-    milestones = [5, 10, 20, 25, 50, 75];
-  } else if (max <= 100) {
-    milestones = [5, 10, 20, 50, 75, 100];
-  } else if (max <= 125) {
-    milestones = [5, 10, 20, 50, 75, 100, 125];
-  } else if (max <= 150) {
-    milestones = [5, 10, 20, 50, 75, 100, 125, 150];
-  } else {
-    milestones = [5, 10, 20, 50, 75, 100, 125, 150, max];
-  }
-
-  const list = milestones.filter((x) => x <= max);
-  if (!list.includes(max)) {
-    list.push(max);
-  }
-  return Array.from(new Set(list)).sort((a, b) => a - b);
-}
 
 const SHIMMER_STRIP_WIDTH_DEFAULT = 240;
 
@@ -180,9 +162,8 @@ const ShimmerBox = ({
   );
 };
 
-const ORDER_BOOK_VISIBLE_ROWS = 6;
+const ORDER_BOOK_VISIBLE_ROWS = 7;
 const ORDER_BOOK_ROW_LAYOUT_HEIGHT = 28;
-const ORDER_BOOK_LIST_MAX_HEIGHT = ORDER_BOOK_VISIBLE_ROWS * ORDER_BOOK_ROW_LAYOUT_HEIGHT;
 
 const OrderBookSkeleton = () => {
   const ROWS = ORDER_BOOK_VISIBLE_ROWS;
@@ -300,6 +281,7 @@ const FuturesUI = () => {
   const routeCoin = route.params?.coin || route.params?.pair || route.params?.coinDetail;
   const futuresPairs = useSelector((state) => state.home.futuresPairs);
   const userData = useSelector((state) => state.auth.userData);
+  const futuresVipFees = useVipTradeFees("futures");
 
   const [pairData, setPairData] = useState(() => {
     return futuresPairs && futuresPairs.length > 0 ? futuresPairs : [];
@@ -314,7 +296,6 @@ const FuturesUI = () => {
     return null;
   });
 
-  const [viewMode, setViewMode] = useState('trade');
   const [activeTab, setActiveTab] = useState('Buy');
   const [sliderValue, setSliderValue] = useState(0);
   const [price, setPrice] = useState(() => {
@@ -426,6 +407,14 @@ const FuturesUI = () => {
   const setFormTp = isBuyForm ? setBuyTpPrice : setSellTpPrice;
   const setFormSl = isBuyForm ? setBuySlPrice : setSellSlPrice;
 
+  /** Inline order-form error: { field: "amount" | "price" | "trigger" | "orderPrice" | "tp" | "sl", text }. */
+  const [orderFieldError, setOrderFieldError] = useState(null);
+  const showFieldError = React.useCallback((field, text) => setOrderFieldError({ field, text }), []);
+  const clearFieldError = React.useCallback(
+    (field) => setOrderFieldError((prev) => (prev?.field === field ? null : prev)),
+    []
+  );
+
   useEffect(() => {
     Animated.timing(triggerAnim, {
       toValue: isTriggerFocused || String(triggerPrice ?? "").trim() !== "" ? 1 : 0,
@@ -498,6 +487,16 @@ const FuturesUI = () => {
     return userFuturesWallet.find(w => w?.short_name === 'USDT' || w?.currency === 'USDT');
   }, [userFuturesWallet]);
 
+  // Web parity (futuresBalanceForDisplay): socket effective_available first, then available_balance.
+  const futuresAvailable = React.useMemo(() => {
+    const bal = futuresData?.balance;
+    if (bal?.effective_available != null && bal.effective_available !== '') {
+      const eff = Number(bal.effective_available);
+      if (Number.isFinite(eff)) return eff;
+    }
+    return Number(bal?.available_balance ?? usdtFuturesWallet?.balance ?? 0) || 0;
+  }, [futuresData?.balance, usdtFuturesWallet?.balance]);
+
   const lastRouteCoinId = useRef(null);
 
   useEffect(() => {
@@ -506,14 +505,18 @@ const FuturesUI = () => {
       const activeId = activeCoin._id || activeCoin.symbol || activeCoin.short_name || activeCoin.base_asset;
       if (activeId && activeId !== lastRouteCoinId.current) {
         lastRouteCoinId.current = activeId;
+        dispatch(setFuturesData(null));
         setSelectedCoin(activeCoin);
         const p = activeCoin.buy_price ?? activeCoin.last_price ?? activeCoin.mark_price;
         if (p) {
           setPrice(String(formatPriceByTick(parseFloat(p), activeCoin)));
         }
+        if (subscribeToFutures && activeCoin.symbol) {
+          subscribeToFutures({ symbol: activeCoin.symbol });
+        }
       }
     }
-  }, [route.params?.coin, route.params?.pair, route.params?.coinDetail]);
+  }, [route.params?.coin, route.params?.pair, route.params?.coinDetail, subscribeToFutures, dispatch]);
 
   const fetchFuturesPositions = React.useCallback(async (opts = {}) => {
     const silent = opts?.silent === true;
@@ -679,13 +682,14 @@ const FuturesUI = () => {
   const [livePriceState, setLivePriceState] = useState("");
   const lastStreamBidRef = useRef(null);
   const limitPriceSeededPairRef = useRef(null);
+  const initialPriceSeededRef = useRef(false);
 
 
 
   const calculateAmountForSlider = (val, currentUnit, currentPrice) => {
     if (val === 0) return '';
 
-    const balanceToUse = Number(futuresData?.balance?.available_balance ?? usdtFuturesWallet?.balance ?? 0) || 0;
+    const balanceToUse = futuresAvailable;
     const takerFeeRate = resolveTakerFeeRate(selectedCoin);
     const stats = computeFuturesLeverageStats({
       availableBalance: balanceToUse,
@@ -748,7 +752,33 @@ const FuturesUI = () => {
 
   const [placingOrderSide, setPlacingOrderSide] = useState("");
 
+  /** Server "max allowable quantity at current leverage" → tier max under Amount (no popup). */
+  const showLeverageRejectionLine = () => {
+    const isQuoteSize = contractUnit.includes('Value');
+    const lev = Number(marginLeverage) || 1;
+    const px = Number(selectedCoin?.mark_price) || Number(liveCoin?.mark_price) || Number(price) || 0;
+    const tierMax = getMaxNotionalAtLeverage(selectedCoin?.leverage_tiers, lev);
+    const cap = Number.isFinite(tierMax) && tierMax !== Infinity ? tierMax : 0;
+    const step = Number(selectedCoin?.step_size) || 0.001;
+    const tick = Number(selectedCoin?.tick_size) || 0.01;
+    const baseQty = px > 0
+      ? computeMaxOpenQtyBtc(cap, px, {
+        leverageTiers: selectedCoin?.leverage_tiers,
+        leverage: lev,
+        maxOrderQty: Number(selectedCoin?.max_order_qty) || 1000,
+        stepSize: step,
+      })
+      : 0;
+    const unit = isQuoteSize ? currentQuoteAsset : currentBaseAsset;
+    const shown = isQuoteSize && px > 0 ? baseQty * px : baseQty;
+    showFieldError('amount', amountLimitLabel('Max', shown, isQuoteSize ? tick : step, unit));
+  };
+
   const handlePlaceOrder = async (uiSide, formSideArg) => {
+    if (isSymbolSettingsLoading) {
+      SimpleToast.show('Loading your leverage settings, please wait…', SimpleToast.SHORT);
+      return;
+    }
     const formSide = String(formSideArg || (activeTab === 'Buy' ? 'BUY' : 'SELL')).toUpperCase();
     setPlacingOrderSide(String(uiSide).toUpperCase() === "BUY" ? "BUY" : "SELL");
     try {
@@ -766,19 +796,11 @@ const FuturesUI = () => {
       const tickSize = Number(selectedCoin?.tick_size) || 0.01;
       const stepSize = Number(selectedCoin?.step_size) || 0.001;
       const minQty = Number(selectedCoin?.min_order_qty) || stepSize;
+      const maxQty = Number(selectedCoin?.max_order_qty) || 1000;
+      const minNotional = parseMinNotionalValue(selectedCoin?.min_notional, 0);
 
-      // Quantity validation
       const rawQty = parseFloat(String(amount).replace(/,/g, ''));
-      // console.log("=== trace 1 rawQty ===", rawQty);
-      if (!Number.isFinite(rawQty) || rawQty <= 0) {
-        // console.log("=== trace 1 return early ===");
-        SimpleToast.show(futuresErrInvalidSize(), SimpleToast.SHORT);
-        return;
-      }
-
-      // Convert from Amount/Value to Base Qty logic
       const isQuoteSize = contractUnit.includes('Value');
-      let baseQty = rawQty;
 
       const refPrice = Number(liveCoin?.mark_price) || 0;
       let priceForConversion = refPrice;
@@ -789,19 +811,34 @@ const FuturesUI = () => {
         const triggerPriceVal = parseFloat(String(triggerPrice).replace(/,/g, ''));
         priceForConversion = orderPriceVal || triggerPriceVal || refPrice;
       }
-      if (isQuoteSize && priceForConversion > 0) {
-        baseQty = rawQty / priceForConversion;
+
+      const amountUnit = isQuoteSize ? currentQuoteAsset : currentBaseAsset;
+      const amountLimit = (kind, baseValue) => {
+        const px = Number(priceForConversion) || refPrice || 0;
+        if (kind === 'Min') {
+          const mins = effectiveOrderMinimum({ price: px, stepSize, tickSize, minOrderQty: minQty, minNotional });
+          return amountLimitLabel('Min', isQuoteSize ? mins.minQuote : mins.minBase, isQuoteSize ? tickSize : stepSize, amountUnit);
+        }
+        const shown = isQuoteSize && px > 0 ? Number(baseValue) * px : Number(baseValue);
+        return amountLimitLabel('Max', shown, isQuoteSize ? tickSize : stepSize, amountUnit);
+      };
+
+      if (!Number.isFinite(rawQty) || rawQty <= 0) {
+        showFieldError('amount', 'Enter amount');
+        return;
       }
-
-      // console.log("=== trace 2 baseQty calculation ===", { isQuoteSize, refPrice, priceForConversion, baseQty });
-
-      if (!Number.isFinite(baseQty) || baseQty <= 0) {
-        // console.log("=== trace 2 return early ===");
-        SimpleToast.show(futuresErrPriceForValue(), SimpleToast.SHORT);
+      if (isQuoteSize && !(priceForConversion > 0)) {
+        showFieldError('price', 'Enter price');
         return;
       }
 
-      // Leverage validation
+      // Futures sizing floors USDT / price to step (no bump to minBase).
+      const qty = isQuoteSize ? roundQtyDownToStep(rawQty / priceForConversion, stepSize) : rawQty;
+      if (!Number.isFinite(qty) || qty <= 0) {
+        showFieldError('amount', isQuoteSize ? amountLimit('Min') : 'Enter amount');
+        return;
+      }
+
       const leverage = Number(marginLeverage) || 1;
 
       // Removing reduceOnly logic as tabs are now Buy/Sell. Can be added as checkbox later if needed.
@@ -809,38 +846,37 @@ const FuturesUI = () => {
       const closePosition = false;
 
       const effectiveTif = postOnly ? "GTX" : tif;
-      // console.log("=== trace 3 tif ===", { effectiveTif, tif });
 
-      const getDecimalPlacesLocal = (value) => {
-        if (!value || value >= 1) return 0;
-        const str = String(value);
-        if (str.includes("e-")) {
-          return parseInt(str.split("e-")[1], 10) || 0;
-        }
-        const decimalPart = str.split(".")[1];
-        return decimalPart ? decimalPart.length : 0;
-      };
-
-      const qtyPrec = getDecimalPlacesLocal(stepSize);
-      // console.log("=== trace 4 qtyPrec ===", qtyPrec, "stepSize", stepSize, "baseQty", baseQty);
-      const finalQtyStr = Number(formatQtyByStep(baseQty, selectedCoin)).toFixed(qtyPrec);
-      // console.log("=== trace 5 finalQtyStr ===", finalQtyStr);
+      if (!isMultipleOfIncrement(qty, stepSize)) {
+        showFieldError('amount', 'Invalid amount');
+        return;
+      }
+      if (qty < minQty) { showFieldError('amount', amountLimit('Min')); return; }
+      if (qty > maxQty) { showFieldError('amount', amountLimit('Max', maxQty)); return; }
 
       const payload = {
         symbol: selectedCoin.symbol,
         side: apiSide,
         order_type,
-        quantity: finalQtyStr,
+        quantity: formatDecimalString(qty, getDecimalPlaces(stepSize)),
         leverage,
       };
 
-      // console.log("=== trace 6 checking limits ===", orderType);
       if (orderType === 'Limit') {
-        const priceVal = parseFloat(String(price).replace(/,/g, ''));
-        // console.log("=== trace 7 priceVal ===", priceVal);
+        const priceVal = String(price ?? '').trim() !== ''
+          ? parseFloat(String(price).replace(/,/g, ''))
+          : (Number(formatPriceByTick(Number(livePrice) || refPrice, selectedCoin)) || 0);
         if (!Number.isFinite(priceVal) || priceVal <= 0) {
-          // console.log("=== trace 7 return early ===");
-          SimpleToast.show(futuresErrInvalidLimitPrice(), SimpleToast.SHORT);
+          showFieldError('price', 'Enter price');
+          return;
+        }
+        if (!isMultipleOfIncrement(priceVal, tickSize)) {
+          showFieldError('price', 'Invalid price');
+          return;
+        }
+        const limitNotional = isQuoteSize ? rawQty : priceVal * qty;
+        if (minNotional > 0 && limitNotional > 0 && limitNotional < minNotional) {
+          showFieldError('amount', amountLimit('Min'));
           return;
         }
         payload.price = String(priceVal);
@@ -849,17 +885,41 @@ const FuturesUI = () => {
         }
       } else if (orderType === 'Conditional') {
         const triggerVal = parseFloat(String(triggerPrice).replace(/,/g, ''));
-        if (!Number.isFinite(triggerVal) || triggerVal <= 0) {
-          SimpleToast.show(futuresErrInvalidTrigger(), SimpleToast.SHORT);
+        if (!String(triggerPrice ?? '').trim() || !Number.isFinite(triggerVal) || triggerVal <= 0) {
+          showFieldError('trigger', 'Enter price');
+          return;
+        }
+        if (!isMultipleOfIncrement(triggerVal, tickSize)) {
+          showFieldError('trigger', 'Invalid price');
           return;
         }
         payload.trigger_price = String(triggerVal);
 
         const orderPriceVal = parseFloat(String(conditionalPrice).replace(/,/g, ''));
-        if (Number.isFinite(orderPriceVal) && orderPriceVal > 0) {
+        if (String(conditionalPrice ?? '').trim() !== '' && Number.isFinite(orderPriceVal) && orderPriceVal > 0) {
+          if (!isMultipleOfIncrement(orderPriceVal, tickSize)) {
+            showFieldError('orderPrice', 'Invalid price');
+            return;
+          }
+          const condNotional = isQuoteSize ? rawQty : orderPriceVal * qty;
+          if (minNotional > 0 && condNotional > 0 && condNotional < minNotional) {
+            showFieldError('amount', amountLimit('Min'));
+            return;
+          }
           payload.order_price = String(orderPriceVal);
+        } else {
+          const condNotional = isQuoteSize ? rawQty : triggerVal * qty;
+          if (minNotional > 0 && condNotional > 0 && condNotional < minNotional) {
+            showFieldError('amount', amountLimit('Min'));
+            return;
+          }
         }
       } else if (orderType === 'Market') {
+        const notional = isQuoteSize ? rawQty : qty * refPrice;
+        if (minNotional > 0 && notional > 0 && notional < minNotional) {
+          showFieldError('amount', amountLimit('Min'));
+          return;
+        }
         if (showSlippage && slippagePct) {
           const sp = parseFloat(slippagePct);
           if (Number.isFinite(sp) && sp > 0 && sp <= 100) {
@@ -878,22 +938,22 @@ const FuturesUI = () => {
         const takeProfit = String(preferredTp || "").trim() || String(otherTp || "").trim();
         const stopLoss = String(preferredSl || "").trim() || String(otherSl || "").trim();
         const markPriceForTpSl = Number(futuresPrice?.mark_price) || 0;
-        if (takeProfit && String(takeProfit).trim() !== "") {
+        if (takeProfit) {
           const tpVal = parseFloat(takeProfit);
           if (Number.isFinite(tpVal) && tpVal > 0) {
             if (markPriceForTpSl > 0) {
-              if (apiSide === "BUY" && tpVal <= markPriceForTpSl) { console.log("=== trace 9 TP return early ==="); SimpleToast.show(futuresErrTpBuy(), SimpleToast.SHORT); setPlacingOrderSide(""); return; }
-              if (apiSide === "SELL" && tpVal >= markPriceForTpSl) { console.log("=== trace 9 TP return early ==="); SimpleToast.show(futuresErrTpSell(), SimpleToast.SHORT); setPlacingOrderSide(""); return; }
+              if (apiSide === "BUY" && tpVal <= markPriceForTpSl) { showFieldError('tp', 'Invalid TP'); return; }
+              if (apiSide === "SELL" && tpVal >= markPriceForTpSl) { showFieldError('tp', 'Invalid TP'); return; }
             }
             payload.take_profit = String(tpVal);
           }
         }
-        if (stopLoss && String(stopLoss).trim() !== "") {
+        if (stopLoss) {
           const slVal = parseFloat(stopLoss);
           if (Number.isFinite(slVal) && slVal > 0) {
             if (markPriceForTpSl > 0) {
-              if (apiSide === "BUY" && slVal >= markPriceForTpSl) { console.log("=== trace 10 SL return early ==="); SimpleToast.show(futuresErrSlBuy(), SimpleToast.SHORT); setPlacingOrderSide(""); return; }
-              if (apiSide === "SELL" && slVal <= markPriceForTpSl) { console.log("=== trace 10 SL return early ==="); SimpleToast.show(futuresErrSlSell(), SimpleToast.SHORT); setPlacingOrderSide(""); return; }
+              if (apiSide === "BUY" && slVal >= markPriceForTpSl) { showFieldError('sl', 'Invalid SL'); return; }
+              if (apiSide === "SELL" && slVal <= markPriceForTpSl) { showFieldError('sl', 'Invalid SL'); return; }
             }
             payload.stop_loss = String(slVal);
           }
@@ -903,35 +963,45 @@ const FuturesUI = () => {
       if (reduceOnly) payload.reduce_only = true;
       if (closePosition) payload.close_position = true;
 
-      // Local Margin Validation (matches Web App)
       let orderPriceForCap = 0;
       if (orderType === "Limit" && payload.price) {
         orderPriceForCap = parseFloat(payload.price);
       } else if (orderType === "Market") {
-        orderPriceForCap = Number(selectedCoin?.mark_price) || Number(price) || 0;
+        orderPriceForCap = Number(selectedCoin?.mark_price) || refPrice || Number(price) || 0;
       } else if (orderType === "Conditional") {
         orderPriceForCap = payload.order_price ? parseFloat(payload.order_price) : parseFloat(payload.trigger_price) || 0;
       }
 
       if (Number.isFinite(orderPriceForCap) && orderPriceForCap > 0) {
-        const orderQty = parseFloat(finalQtyStr) || 0;
-        const orderNotional = orderQty * orderPriceForCap;
+        const orderNotional = qty * orderPriceForCap;
+        const qtyCaps = {
+          leverageTiers: selectedCoin?.leverage_tiers,
+          leverage,
+          maxOrderQty: maxQty,
+          stepSize,
+        };
 
+        // Funds first. A size the wallet cannot open never reaches the leverage-tier check.
         if (!reduceOnly && !closePosition) {
-          const feeRate = Number(selectedCoin?.taker_fee_rate);
-          const takerFee = Number.isFinite(feeRate) && feeRate >= 0 ? feeRate : 0;
-          const effAvail = Number(futuresData?.balance?.available_balance ?? usdtFuturesWallet?.balance ?? 0);
-
-          const lev = Math.max(1, Number(leverage) || 1);
-          const requiredMargin = (orderNotional / lev) + (orderNotional * takerFee);
-
-          if (requiredMargin > effAvail + 1e-8) {
-            SimpleToast.show("Insufficient margin. Add funds or reduce your order size.", SimpleToast.SHORT);
-            setPlacingOrderSide("");
+          const takerFee = resolveTakerFeeRate(selectedCoin);
+          const requiredMargin = computeFuturesOrderMargin(orderNotional, leverage, takerFee);
+          if (requiredMargin > futuresAvailable + 1e-8) {
+            const balanceNotional = computeMaxOpenNotional(futuresAvailable, leverage, takerFee);
+            const maxQtyFromMargin = computeMaxOpenQtyBtc(balanceNotional, orderPriceForCap, qtyCaps);
+            showFieldError('amount', amountLimit('Max', maxQtyFromMargin));
             return;
           }
         }
+
+        const tierMaxNotional = getMaxNotionalAtLeverage(selectedCoin?.leverage_tiers, leverage);
+        if (Number.isFinite(tierMaxNotional) && tierMaxNotional !== Infinity && orderNotional > tierMaxNotional) {
+          const tierQty = computeMaxOpenQtyBtc(tierMaxNotional, orderPriceForCap, qtyCaps);
+          showFieldError('amount', amountLimit('Max', tierQty));
+          return;
+        }
       }
+
+      setOrderFieldError(null);
 
       const client_order_id = "app_" + Date.now().toString(36) + Math.random().toString(36).substring(2, 6);
       const finalPayload = {
@@ -941,17 +1011,24 @@ const FuturesUI = () => {
 
       const result = await appOperation.customer.futuresPlaceOrder(finalPayload);
       if (result?.success) {
-        SimpleToast.show(result?.message || 'Order Placed Successfully!', SimpleToast.SHORT);
         const orderData = result?.data?.order ?? result?.data;
+        const outcome = futuresPlaceOutcome(orderData);
+        if (outcome.kind === 'placed') {
+          SimpleToast.show('Order Placed Successfully!', SimpleToast.SHORT);
+        } else {
+          SimpleToast.show(outcome.message, SimpleToast.SHORT);
+        }
+
         const orderId = orderData?._id ?? orderData?.order_id;
-        if (orderData && orderId) {
+        const terminal = isFuturesTerminalOrder(orderData);
+        if (!terminal && orderData && orderId) {
           setFuturesOpenOrders((prev) => {
             if (prev.some((o) => String(o._id ?? o.order_id) === String(orderId))) return prev;
             return [orderData, ...prev];
           });
         }
 
-        // clear form
+        // clear form (place always finishes; terminal orders are not added to Open)
         setAmount("");
         setSliderValue(0);
         if (orderType === 'Conditional') {
@@ -970,7 +1047,11 @@ const FuturesUI = () => {
         fetchFuturesTransactionHistory();
       } else {
         const msg = result?.error?.message || result?.message || "Failed to place order";
-        SimpleToast.show(formatFuturesApiError(msg), SimpleToast.SHORT);
+        if (isFuturesLeverageRejectionMessage(msg)) {
+          showLeverageRejectionLine();
+        } else {
+          SimpleToast.show(formatFuturesApiError(msg), SimpleToast.SHORT);
+        }
       }
     } catch (e) {
       let errMsg = futuresErrGeneric();
@@ -981,7 +1062,11 @@ const FuturesUI = () => {
       } else if (e?.message) {
         errMsg = e.message;
       }
-      SimpleToast.show(formatFuturesApiError(errMsg), SimpleToast.SHORT);
+      if (isFuturesLeverageRejectionMessage(errMsg)) {
+        showLeverageRejectionLine();
+      } else {
+        SimpleToast.show(formatFuturesApiError(errMsg), SimpleToast.SHORT);
+      }
     } finally {
       setPlacingOrderSide("");
     }
@@ -1021,7 +1106,7 @@ const FuturesUI = () => {
     }
     lastStreamBidRef.current = priceNum;
     setLivePriceState(p);
-  }, [futuresPrice, selectedCoin?.symbol, selectedCoin?._id]);
+  }, [futuresPrice, selectedCoin]);
 
   const livePrice = React.useMemo(() => {
     if (livePriceState) return parseFloat(livePriceState) || 0;
@@ -1060,24 +1145,225 @@ const FuturesUI = () => {
   const [marginMode, setMarginMode] = useState('Isolated');
   const [marginModeDraft, setMarginModeDraft] = useState('Isolated');
   const [isMarginModeModalVisible, setIsMarginModeModalVisible] = useState(false);
+  const [isSavingMarginMode, setIsSavingMarginMode] = useState(false);
   const marginModeSheetRef = useRef(null);
-  const [isTifModalVisible, setIsTifModalVisible] = useState(false);
-  const [tifDraft, setTifDraft] = useState('GTC');
-  const [batchAdjustMarginMode, setBatchAdjustMarginMode] = useState(false);
+  const isLoggedIn = !!userData;
+  const futuresSymbol = selectedCoin?.symbol;
+
+  const applySymbolSettings = (data) => {
+    if (!data) return;
+    if (data.margin_mode != null) {
+      const savedMode = toUiMarginMode(data.margin_mode);
+      setMarginMode(savedMode);
+      setMarginModeDraft(savedMode);
+    }
+    const savedLeverage = toUiLeverage(data.leverage);
+    if (savedLeverage != null) {
+      setMarginLeverage(savedLeverage);
+      setLeverageDraft(savedLeverage);
+    }
+  };
+
+  const [symbolSettingsLoadedFor, setSymbolSettingsLoadedFor] = useState(null);
+  const isSymbolSettingsLoading = isLoggedIn && !!futuresSymbol && symbolSettingsLoadedFor !== futuresSymbol;
+
+  useEffect(() => {
+    if (!isFocused || !isLoggedIn || !futuresSymbol) return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await appOperation.customer.futuresSymbolSettings(futuresSymbol);
+        if (cancelled) return;
+        if (res?.success && res?.data) applySymbolSettings(res.data);
+      } catch (e) {
+        console.warn('futuresSymbolSettings err:', e);
+      }
+      if (!cancelled) setSymbolSettingsLoadedFor(futuresSymbol);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isFocused, isLoggedIn, futuresSymbol]);
+
+  const marginModeLocked = React.useMemo(
+    () => isMarginModeLocked(futuresSymbol, futuresPositions, futuresOpenOrders),
+    [futuresSymbol, futuresPositions, futuresOpenOrders],
+  );
+
+  const closeMarginModeSheet = () => {
+    setIsMarginModeModalVisible(false);
+    marginModeSheetRef?.current?.close?.();
+  };
+
+  const confirmMarginMode = async () => {
+    if (isSavingMarginMode) return;
+    if (marginModeDraft === marginMode) {
+      closeMarginModeSheet();
+      return;
+    }
+    if (!futuresSymbol) {
+      alertErrorMessage('Select a contract first.');
+      return;
+    }
+    if (!isLoggedIn) {
+      alertErrorMessage('Please sign in to change margin mode.');
+      closeMarginModeSheet();
+      navigation.navigate(LOGIN_SCREEN);
+      return;
+    }
+    if (marginModeLocked) {
+      alertErrorMessage("Mode can't change while you have an open order or position.");
+      return;
+    }
+    setIsSavingMarginMode(true);
+    try {
+      const res = await appOperation.customer.futuresMarginType({
+        symbol: futuresSymbol,
+        margin_mode: toApiMarginMode(marginModeDraft),
+      });
+      if (!res?.success) {
+        alertErrorMessage(formatFuturesSymbolMarginError(res, 'Failed to update margin mode'));
+        return;
+      }
+      applySymbolSettings(res?.data);
+      const savedMode = res?.data?.margin_mode != null ? toUiMarginMode(res.data.margin_mode) : marginModeDraft;
+      setMarginMode(savedMode);
+      setMarginModeDraft(savedMode);
+      alertSuccessMessage(savedMode === 'Isolated' ? 'Switched to Isolated' : 'Switched to Cross');
+      closeMarginModeSheet();
+    } catch (e) {
+      alertErrorMessage(formatFuturesSymbolMarginError(e, 'Failed to update margin mode. Please try again.'));
+    } finally {
+      setIsSavingMarginMode(false);
+    }
+  };
+  const tifSheetRef = useRef(null);
+  const [isBatchAdjustVisible, setIsBatchAdjustVisible] = useState(false);
+  const [batchAdjustDraft, setBatchAdjustDraft] = useState({
+    leverageEnabled: false,
+    marginModeEnabled: false,
+    leverage: null,
+    marginMode: null,
+  });
+  const batchAdjustActive = !!batchAdjustDraft.leverageEnabled || !!batchAdjustDraft.marginModeEnabled;
+
+  const openBatchAdjustDrawer = () => {
+    setBatchAdjustDraft((prev) => ({
+      ...prev,
+      leverage: toUiLeverage(prev.leverage) ?? marginLeverage,
+      marginMode:
+        prev.marginMode === 'isolated' || prev.marginMode === 'cross'
+          ? prev.marginMode
+          : (marginMode === 'Isolated' ? 'isolated' : 'cross'),
+    }));
+    setIsMarginModeModalVisible(false);
+    setIsLeverageModalVisible(false);
+    // iOS can't present a second Modal while the first is still dismissing.
+    setTimeout(() => setIsBatchAdjustVisible(true), 350);
+  };
+
+  const confirmBatchAdjust = async ({ leverageEnabled, leverage, marginModeEnabled, marginMode: mode }) => {
+    if (!isLoggedIn) {
+      alertErrorMessage('Please sign in to batch adjust.');
+      setIsBatchAdjustVisible(false);
+      navigation.navigate(LOGIN_SCREEN);
+      return false;
+    }
+    if (!leverageEnabled && !marginModeEnabled) {
+      alertErrorMessage('Enable leverage and/or margin mode first.');
+      return false;
+    }
+    const body = { all_symbols: true };
+    if (leverageEnabled) body.leverage = leverage;
+    if (marginModeEnabled) body.margin_mode = toApiMarginMode(mode);
+    try {
+      const res = await appOperation.customer.futuresLeverageMarginBatch(body);
+      if (!res?.success) {
+        alertErrorMessage(formatFuturesSymbolMarginError(res, 'Batch adjust failed'));
+        return false;
+      }
+      const summary = summarizeLeverageMarginBatch(res.data);
+      const row = Array.isArray(res.data?.results)
+        ? res.data.results.find((r) => r?.symbol === futuresSymbol)
+        : null;
+      if (row) {
+        applySymbolSettings(row);
+      } else {
+        if (leverageEnabled) {
+          setMarginLeverage(leverage);
+          setLeverageDraft(leverage);
+        }
+        if (marginModeEnabled) {
+          const uiMode = toUiMarginMode(toApiMarginMode(mode));
+          setMarginMode(uiMode);
+          setMarginModeDraft(uiMode);
+        }
+      }
+      if (summary.failed > 0 && summary.succeeded === 0) {
+        alertErrorMessage(summary.detail || summary.title);
+        return false;
+      }
+      if (summary.failed > 0) {
+        alertSuccessMessage(`${summary.title}${summary.detail ? ` — ${summary.detail}` : ''}`);
+      } else {
+        alertSuccessMessage(summary.title);
+      }
+      return true;
+    } catch (e) {
+      alertErrorMessage(formatFuturesSymbolMarginError(e, 'Batch adjust failed. Please try again.'));
+      return false;
+    }
+  };
   const [contractUnit, setContractUnit] = useState('Amount (BTC)');
   const [contractUnitDraft, setContractUnitDraft] = useState('Amount (BTC)');
-  const [isContractUnitModalVisible, setIsContractUnitModalVisible] = useState(false);
   const contractUnitSheetRef = useRef(null);
 
   const currentBaseAsset = selectedCoin?.short_name || selectedCoin?.base_asset || selectedCoin?.base_currency || (selectedCoin?.symbol ? selectedCoin.symbol.split('USDT')[0].replace(/[^A-Za-z0-9]/g, '') : '') || 'BTC';
   const currentQuoteAsset = selectedCoin?.margin_asset || selectedCoin?.quote_asset || selectedCoin?.quote_currency || 'USDT';
 
+  useEffect(() => { clearFieldError('amount'); }, [amount, contractUnit, clearFieldError]);
+  useEffect(() => { clearFieldError('price'); }, [price, clearFieldError]);
+  useEffect(() => { clearFieldError('trigger'); }, [triggerPrice, clearFieldError]);
+  useEffect(() => { clearFieldError('orderPrice'); }, [conditionalPrice, clearFieldError]);
+  useEffect(() => { clearFieldError('tp'); }, [formTp, clearFieldError]);
+  useEffect(() => { clearFieldError('sl'); }, [formSl, clearFieldError]);
+  useEffect(() => { setOrderFieldError(null); }, [orderType, activeTab, selectedCoin?.symbol]);
+
+  const amountHint = isAmountFocused
+    ? buildAmountHint({
+      amountRaw: amount,
+      isQuote: contractUnit.includes('Value'),
+      price: orderType === 'Limit'
+        ? (parseFloat(String(price).replace(/,/g, '')) || livePrice)
+        : orderType === 'Conditional'
+          ? (parseFloat(String(conditionalPrice).replace(/,/g, '')) || parseFloat(String(triggerPrice).replace(/,/g, '')) || livePrice)
+          : (Number(liveCoin?.mark_price) || livePrice),
+      stepSize: selectedCoin?.step_size,
+      tickSize: selectedCoin?.tick_size,
+      minOrderQty: selectedCoin?.min_order_qty,
+      minNotional: selectedCoin?.min_notional,
+      base: currentBaseAsset,
+      quote: currentQuoteAsset,
+      defaultStep: 0.001,
+    })
+    : '';
+  const fieldErrorText = (field) => (orderFieldError?.field === field ? orderFieldError.text : '');
+  const fieldErrorBorder = (field) => (fieldErrorText(field) ? { borderColor: FIELD_ERROR_COLOR, borderWidth: 1 } : null);
+  const renderFieldError = (field) => {
+    const text = fieldErrorText(field);
+    return text ? <AppText weight={MEDIUM} style={fieldErrorStyles.error}>{text}</AppText> : null;
+  };
+
   useEffect(() => {
     if (selectedCoin) {
       const isValueUnit = (contractUnit || '').includes('Value');
-      const nextUnit = isValueUnit ? `Value (${currentQuoteAsset})` : `Amount (${currentBaseAsset})`;
-      setContractUnit(prev => (prev === nextUnit ? prev : nextUnit));
-      setContractUnitDraft(prev => (prev === nextUnit ? prev : nextUnit));
+      if (isValueUnit) {
+        setContractUnit(`Value (${currentQuoteAsset})`);
+        setContractUnitDraft(`Value (${currentQuoteAsset})`);
+      } else {
+        setContractUnit(`Amount (${currentBaseAsset})`);
+        setContractUnitDraft(`Amount (${currentBaseAsset})`);
+      }
     }
   }, [selectedCoin?.symbol, selectedCoin?._id, currentBaseAsset, currentQuoteAsset]);
 
@@ -1119,7 +1405,58 @@ const FuturesUI = () => {
   const [marginLeverage, setMarginLeverage] = useState(1);
   const [leverageDraft, setLeverageDraft] = useState(1);
   const [isLeverageModalVisible, setIsLeverageModalVisible] = useState(false);
+  const [isSavingLeverage, setIsSavingLeverage] = useState(false);
+  const [isLeverageSliding, setIsLeverageSliding] = useState(false);
   const rbSheetMarginLeverage = useRef(null);
+  const batchAdjustTrail = formatBatchAdjustTrail(batchAdjustDraft, {
+    leverage: marginLeverage,
+    marginMode,
+  });
+
+  const closeLeverageSheet = () => {
+    if (isSavingLeverage) return;
+    setIsLeverageModalVisible(false);
+    rbSheetMarginLeverage.current?.close();
+  };
+
+  const confirmLeverage = async () => {
+    if (isSavingLeverage) return;
+    const maxL = Number(selectedCoin?.max_leverage) || 125;
+    const nextLev = Math.min(Math.max(1, Math.round(Number(leverageDraft) || 1)), maxL);
+    if (!futuresSymbol) {
+      alertErrorMessage('Select a contract first.');
+      return;
+    }
+    if (!isLoggedIn) {
+      alertErrorMessage('Please sign in to change leverage.');
+      setIsLeverageModalVisible(false);
+      navigation.navigate(LOGIN_SCREEN);
+      return;
+    }
+    setIsSavingLeverage(true);
+    try {
+      const res = await appOperation.customer.futuresSetLeverage({ symbol: futuresSymbol, leverage: nextLev });
+      if (!res?.success) {
+        alertErrorMessage(formatFuturesSymbolMarginError(res, 'Failed to update leverage'));
+        return;
+      }
+      const savedLev = toUiLeverage(res?.data?.leverage) ?? nextLev;
+      setMarginLeverage(savedLev);
+      setLeverageDraft(savedLev);
+      if (res?.data?.margin_mode != null) {
+        const savedMode = toUiMarginMode(res.data.margin_mode);
+        setMarginMode(savedMode);
+        setMarginModeDraft(savedMode);
+      }
+      alertSuccessMessage('Leverage updated');
+      setIsLeverageModalVisible(false);
+      rbSheetMarginLeverage.current?.close();
+    } catch {
+      alertErrorMessage('Failed to update leverage. Please try again.');
+    } finally {
+      setIsSavingLeverage(false);
+    }
+  };
 
   const triggerPriceInputRef = useRef(null);
   const priceInputRef = useRef(null);
@@ -1132,6 +1469,7 @@ const FuturesUI = () => {
       const maxL = Number(selectedCoin.max_leverage);
       if (maxL > 0 && marginLeverage > maxL) {
         setMarginLeverage(maxL);
+        setLeverageDraft(maxL);
       }
     }
   }, [selectedCoin?.max_leverage, marginLeverage]);
@@ -1141,13 +1479,11 @@ const FuturesUI = () => {
       name: "Limit",
       description: "Buy or sell at your chosen price or better.",
       icon: TrendingUp,
-      gradient: ["#4F1D96", "#7C3AED"],
     },
     {
       name: "Market",
       description: "Instantly trade at the current market price.",
       icon: ShoppingCart,
-      gradient: ["#064E3B", "#059669"],
     },
   ];
 
@@ -1156,20 +1492,25 @@ const FuturesUI = () => {
       name: "Conditional",
       description: "Your order will be placed automatically when the target price is reached.",
       icon: Target,
-      gradient: ["#78350F", "#D97706"],
     },
   ];
 
   const renderOrderTypeRow = (item) => {
     const selected = orderType === item.name;
     const IconComponent = item.icon;
-    const glowColor = item.gradient?.[1] || "#7C3AED";
     return (
       <TouchableOpacity
         key={item.name}
         activeOpacity={0.75}
         onPress={() => {
           setOrderType(item.name);
+          setOrderFieldError(null);
+          if (item.name === 'Market') {
+            setPrice('');
+          } else if (item.name === 'Limit') {
+            const live = Number(livePrice) || Number(liveCoin?.mark_price) || Number(selectedCoin?.buy_price) || 0;
+            if (live > 0) setPrice(String(formatPriceByTick(live, selectedCoin)));
+          }
           setIsOrderTypeModalVisible(false);
           orderTypeSheetRef.current?.close();
         }}
@@ -1177,41 +1518,36 @@ const FuturesUI = () => {
           flexDirection: "row",
           alignItems: "center",
           backgroundColor: selected
-            ? "rgba(6, 182, 212, 0.08)"
-            : isDark
-              ? "rgba(30, 31, 36, 0.75)"
-              : "#F9FAFB",
-          borderRadius: 16,
+            ? (isDark ? "rgba(209, 170, 103, 0.10)" : "#FBF5EA")
+            : (isDark ? (darkTheme.darkThemeInputColor || "#1E1E24") : "#F5F6F8"),
+          borderRadius: 12,
           padding: 12,
           marginBottom: 8,
-          borderWidth: 1,
+          borderWidth: selected ? 1.5 : 1,
           borderColor: selected
-            ? "#06B6D4"
-            : isDark
-              ? "rgba(255, 255, 255, 0.08)"
-              : "#E5E7EB",
+            ? colors.orangeTheme
+            : (isDark ? "rgba(255, 255, 255, 0.08)" : "#E5E7EB"),
         }}
       >
-        <LinearGradient
-          colors={item.gradient || ["#4F1D96", "#7C3AED"]}
+        <View
           style={{
             width: 40,
             height: 40,
-            borderRadius: 12,
+            borderRadius: 10,
+            backgroundColor: isDark ? "rgba(255, 255, 255, 0.06)" : "#E9ECEF",
             alignItems: "center",
             justifyContent: "center",
             marginRight: 12,
-            shadowColor: glowColor,
-            shadowOffset: { width: 0, height: 4 },
-            shadowOpacity: 0.45,
-            shadowRadius: 8,
-            elevation: 5,
           }}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
         >
-          {IconComponent && <IconComponent color="#FFF" size={20} strokeWidth={2} />}
-        </LinearGradient>
+          {IconComponent && (
+            <IconComponent
+              color={selected ? colors.orangeTheme : themeColors.secondaryText}
+              size={20}
+              strokeWidth={2}
+            />
+          )}
+        </View>
         <View style={{ flex: 1, marginRight: 12 }}>
           <AppText weight={SEMI_BOLD} style={{ fontSize: 14, color: themeColors.text }}>
             {item.name}
@@ -1220,7 +1556,7 @@ const FuturesUI = () => {
             weight={MEDIUM}
             style={{
               fontSize: 12,
-              color: isDark ? "#8E95A3" : "#6B7280",
+              color: themeColors.secondaryText,
               marginTop: 4,
               lineHeight: 16,
             }}
@@ -1235,7 +1571,7 @@ const FuturesUI = () => {
                 width: 22,
                 height: 22,
                 borderRadius: 11,
-                backgroundColor: "#A855F7",
+                backgroundColor: colors.orangeTheme,
                 alignItems: "center",
                 justifyContent: "center",
               }}
@@ -1243,7 +1579,7 @@ const FuturesUI = () => {
               <Check color="#FFF" size={14} strokeWidth={3} />
             </View>
           ) : (
-            <LucideCircle color={isDark ? "#4B5563" : "#D1D5DB"} size={22} strokeWidth={1.5} />
+            <LucideCircle color={isDark ? "rgba(255, 255, 255, 0.3)" : "#C7C7CC"} size={22} strokeWidth={1.5} />
           )}
         </View>
       </TouchableOpacity>
@@ -1256,15 +1592,22 @@ const FuturesUI = () => {
       : (futuresData?.contracts || futuresData?.pairs || []);
 
     if (pairsArray && pairsArray.length > 0) {
-      setPairData(prev => (prev?.length === pairsArray.length && prev === pairsArray ? prev : pairsArray));
+      setPairData(pairsArray);
 
       setPrice(prevPrice => {
-        if (prevPrice && prevPrice !== "") return prevPrice;
+        if (initialPriceSeededRef.current) return prevPrice;
+        if (prevPrice && prevPrice !== "") {
+          initialPriceSeededRef.current = true;
+          return prevPrice;
+        }
         const btcPair = pairsArray.find((pair) => pair.symbol === "BTCUSDT-PERP");
         const initPair = btcPair || pairsArray[0];
         if (initPair) {
           const p = initPair.buy_price ?? initPair.last_price ?? initPair.mark_price;
-          if (p) return String(formatPriceByTick(parseFloat(p), initPair));
+          if (p) {
+            initialPriceSeededRef.current = true;
+            return String(formatPriceByTick(parseFloat(p), initPair));
+          }
         }
         return prevPrice;
       });
@@ -1279,7 +1622,7 @@ const FuturesUI = () => {
         return initPair;
       });
     }
-  }, [futuresPairs]);
+  }, [futuresPairs, futuresData]);
 
   useEffect(() => {
     if (!isFocused) return undefined;
@@ -1290,16 +1633,17 @@ const FuturesUI = () => {
     });
 
     return () => task.cancel();
-  }, [isFocused, dispatch, selectedCoin?.symbol]);
+  }, [isFocused, pairData.length, subscribeToFutures, unsubscribeFromFutures, dispatch, selectedCoin?.symbol]);
 
   useEffect(() => {
-    if (isFocused && selectedCoin?.symbol) {
+    if (isFocused && selectedCoin) {
       subscribeToFutures({ symbol: selectedCoin.symbol });
       return () => {
+        dispatch(setFuturesData(null));
         unsubscribeFromFutures({ symbol: selectedCoin.symbol, base_currency_id: selectedCoin._id });
       };
     }
-  }, [isFocused, selectedCoin?.symbol, selectedCoin?._id, subscribeToFutures, unsubscribeFromFutures]);
+  }, [isFocused, selectedCoin, subscribeToFutures, unsubscribeFromFutures, dispatch]);
 
   useEffect(() => {
     if (isFocused) {
@@ -1332,98 +1676,88 @@ const FuturesUI = () => {
   };
 
 
-  const renderHeader = React.useCallback(() => {
-    const isChangePositive = (Number(liveCoin?.change_percentage) || 0) >= 0;
-    const formattedChange = `${isChangePositive ? '+' : ''}${Number(liveCoin?.change_percentage || 0).toFixed(2)}%`;
-    const changeColor = isChangePositive ? (colors.green || "#00C853") : (colors.red || "#FF3B30");
-
-    return (
-      <View style={{ paddingTop: 6, paddingBottom: 8, paddingHorizontal: 14, backgroundColor: themeColors.background }}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          {/* Left: Pair title + 24h change percentage */}
-          <TouchableOpacity
-            style={styles.pairTouchTarget}
-            onPress={openPairSheet}
-            activeOpacity={0.75}
-            disabled={!liveCoin}
-            hitSlop={{ top: 8, bottom: 8, left: 4, right: 8 }}
-            accessibilityRole="button"
-            accessibilityLabel="Select trading pair"
-          >
-            {liveCoin ? (
-              <View style={styles.pairBlock}>
-                <View style={styles.pairRow}>
-                  <AppText weight={BOLD} style={[styles.pairTitle, { color: themeColors.text }]}>
-                    {`${liveCoin.short_name || liveCoin.base_asset}/${liveCoin.margin_asset}`}
-                  </AppText>
-                  <FastImage source={downIcon} style={{ width: 12, height: 12, marginLeft: 6, marginTop: 2 }} resizeMode="contain" tintColor={themeColors.text} />
-                </View>
-                <AppText weight={MEDIUM} style={[styles.changeText, { color: changeColor }]}>
-                  {formattedChange}
+  const renderHeader = React.useCallback(() => (
+    <View style={{ paddingTop: 10, paddingBottom: 10, paddingHorizontal: 16, backgroundColor: themeColors.background }}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+        <TouchableOpacity
+          style={styles.pairTouchTarget}
+          onPress={openPairSheet}
+          activeOpacity={0.75}
+          disabled={!liveCoin}
+          hitSlop={{ top: 8, bottom: 8, left: 4, right: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel="Select trading pair"
+        >
+          {liveCoin ? (
+            <>
+              <View style={styles.pairRow}>
+                <AppText type={SIXTEEN} weight={SEMI_BOLD} style={{ fontSize: 20 }}>
+                  {`${liveCoin.short_name || liveCoin.base_asset}/${liveCoin.margin_asset}`}
+                </AppText>
+                <FastImage source={downIcon} style={styles.smallIcon} resizeMode="contain" tintColor={themeColors.text} />
+              </View>
+              <View style={styles.changeBadge}>
+                <AppText type={TWELVE} weight={MEDIUM} style={{ color: colors.white }}>
+                  {`${liveCoin.change_percentage >= 0 ? '+' : ''}${liveCoin.change_percentage || 0}%`}
                 </AppText>
               </View>
-            ) : (
-              <>
-                <ShimmerBox width={150} height={24} borderRadius={4} />
-                <View style={{ marginTop: 4 }}>
-                  <ShimmerBox width={60} height={18} borderRadius={4} />
-                </View>
-              </>
-            )}
-          </TouchableOpacity>
-
-          {/* Right: MM badge + Candle / Trade segmented pills */}
-          <View style={styles.rightGroup}>
-            <View style={styles.badgeContainer}>
-              <View style={[styles.mmBadge, { backgroundColor: isDark ? "#002E15" : "#E8F8F0" }]}>
-                <AppText weight={MEDIUM} style={{ color: colors.green || "#00C853", fontSize: 10 }}>MM</AppText>
+            </>
+          ) : (
+            <>
+              <ShimmerBox width={150} height={24} borderRadius={4} />
+              <View style={{ marginTop: 4 }}>
+                <ShimmerBox width={60} height={18} borderRadius={4} />
               </View>
-              <AppText weight={MEDIUM} style={{ color: colors.green || "#00C853", fontSize: 11, marginTop: 3 }}>0.00%</AppText>
-            </View>
+            </>
+          )}
+        </TouchableOpacity>
 
-            <View style={[styles.iconGroup, { backgroundColor: isDark ? "#111214" : "#F3F4F6" }]}>
-              <TouchableOpacity
-                style={[
-                  styles.iconWrapper,
-                  viewMode === "candles" && { backgroundColor: isDark ? "#35373F" : "#E5E7EB" },
-                ]}
-                onPress={() => setViewMode("candles")}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel="Open chart"
-              >
-                <FastImage
-                  source={candle}
-                  style={{ width: 18, height: 18 }}
-                  resizeMode="contain"
-                  tintColor={viewMode === "candles" ? (isDark ? colors.white : colors.black) : (isDark ? "#8E8E93" : "#6A7282")}
-                />
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[
-                  styles.iconWrapper,
-                  viewMode === "trade" && { backgroundColor: isDark ? "#35373F" : "#E5E7EB" },
-                ]}
-                onPress={() => setViewMode("trade")}
-                activeOpacity={0.8}
-                accessibilityRole="button"
-                accessibilityLabel="Open trade"
-              >
-                <FastImage
-                  source={defaultTrade}
-                  style={{ width: 18, height: 18 }}
-                  resizeMode="contain"
-                  tintColor={viewMode === "trade" ? (isDark ? colors.white : colors.black) : (isDark ? "#8E8E93" : "#6A7282")}
-                />
-              </TouchableOpacity>
-            </View>
-          </View>
+        <View style={[styles.headerIcons, { flexDirection: 'row', gap: 4 }]}>
+          <TouchableOpacity
+            style={styles.headerIconBtn}
+            activeOpacity={0.7}
+            onPress={() => {
+              if (liveCoin) {
+                NavigationService.navigate('FutureChartScreen', { coin: liveCoin, tradeType: 'Future' });
+              }
+            }}
+          >
+            <FastImage
+              source={candle}
+              style={{ width: 22, height: 22 }}
+              resizeMode="contain"
+              tintColor={themeColors.text}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.headerIconBtn}
+            activeOpacity={0.7}
+            onPress={() => {
+              if (!userData) {
+                showError("Please login first to view futures history");
+                navigation.navigate(LOGIN_SCREEN);
+                return;
+              }
+              if (liveCoin) {
+                navigation.navigate('FutureHistoryScreen', { selectedCoin: liveCoin, initialTab: activeHistoryTab });
+              }
+            }}
+          >
+            <FastImage
+              source={history_line}
+              style={{ width: 22, height: 22 }}
+              resizeMode="contain"
+              tintColor={themeColors.text}
+            />
+          </TouchableOpacity>
         </View>
       </View>
-    );
-  }, [activeHistoryTab, liveCoin, navigation, openPairSheet, themeColors.text, themeColors.background, isDark, viewMode]);
+    </View>
+  ), [activeHistoryTab, liveCoin, navigation, openPairSheet, themeColors.text, userData]);
 
-  const visibleRowCount = viewModeIndex === 0 ? 6 : 12;
+  // Both sides: N rows each; single-side view: 2N rows, so the book keeps the same height.
+  const visibleRowCount = viewModeIndex === 0 ? ORDER_BOOK_VISIBLE_ROWS : ORDER_BOOK_VISIBLE_ROWS * 2;
+  const orderBookListHeight = visibleRowCount * ORDER_BOOK_ROW_LAYOUT_HEIGHT;
 
   const obAsks = React.useMemo(() => {
     if (viewModeIndex === 1) return [];
@@ -1504,11 +1838,14 @@ const FuturesUI = () => {
   ), [maxVolume, themeColors, isDark, selectedCoin, precision]);
 
   const getLayout = React.useCallback((_, index) => ({
-    length: 26, offset: 26 * index, index
+    length: ORDER_BOOK_ROW_LAYOUT_HEIGHT, offset: ORDER_BOOK_ROW_LAYOUT_HEIGHT * index, index
   }), []);
 
   const renderOrderBook = () => (
-    <View style={styles.rightColumn}>
+    <View style={styles.leftColumn}>
+      <View style={styles.fundingTickerWrap}>
+        <FuturesFundingTicker pair={liveCoin} liveContract={futuresData?.contract} active={isFocused} />
+      </View>
       <View style={styles.obHeader}>
         <AppText type={TEN} color={themeColors.secondaryText}>
           Price{"\n"}({selectedCoin?.margin_asset || selectedCoin?.quote_asset || 'USDT'})
@@ -1531,7 +1868,7 @@ const FuturesUI = () => {
         <View>
           {/* Asks */}
           {obAsks.length > 0 && (
-            <View style={{ height: viewModeIndex === 0 ? 168 : 336, width: '100%' }}>
+            <View style={{ height: orderBookListHeight, width: '100%' }}>
               <FlatList
                 data={obAsks}
                 inverted={true}
@@ -1563,7 +1900,7 @@ const FuturesUI = () => {
 
           {/* Bids */}
           {obBids.length > 0 && (
-            <View style={{ height: viewModeIndex === 0 ? 168 : 336, width: '100%' }}>
+            <View style={{ height: orderBookListHeight, width: '100%' }}>
               <FlatList
                 data={obBids}
                 showsVerticalScrollIndicator={false}
@@ -1668,10 +2005,10 @@ const FuturesUI = () => {
   const renderOrderForm = () => {
     const resolveMaxAndCost = () => {
       if (!selectedCoin) {
-        return { costText: '0.00 USDT', maxText: '0.0000 BTC' };
+        return { costText: '0.00 USDT', maxText: '0.0000 BTC', maxNotional: 0 };
       }
 
-      const balanceToUse = Number(futuresData?.balance?.available_balance ?? usdtFuturesWallet?.balance ?? 0) || 0;
+      const balanceToUse = futuresAvailable;
       const takerFeeRate = resolveTakerFeeRate(selectedCoin);
 
       const stats = computeFuturesLeverageStats({
@@ -1726,8 +2063,15 @@ const FuturesUI = () => {
       return {
         costText,
         maxText,
+        maxNotional,
       };
     };
+    const { costText, maxText, maxNotional } = resolveMaxAndCost();
+    const quoteAsset = selectedCoin?.quote_currency || selectedCoin?.margin_asset || 'USDT';
+    // Web formatMarginHeadroomPair: (max notional − available) / max notional, in quote decimals.
+    const marginDec = Number.isFinite(Number(selectedCoin?.quote_decimal)) ? Number(selectedCoin.quote_decimal) : 2;
+    const marginMax = Number.isFinite(maxNotional) && maxNotional > 0 ? maxNotional : 0;
+    const marginHeadroom = Math.max(0, marginMax - Math.max(0, futuresAvailable));
 
     const handlePriceStep = (direction) => {
       const tick = getTickSize(selectedCoin);
@@ -1754,7 +2098,7 @@ const FuturesUI = () => {
     };
 
     return (
-      <View style={styles.leftColumn}>
+      <View style={styles.rightColumn}>
         {/* Buy / Sell Toggle */}
         <View style={[styles.toggleContainer, { backgroundColor: isDark ? '#2a2d35' : '#F7F7F7', marginBottom: 10 }]}>
           <TouchableOpacity style={[styles.toggleBtn, activeTab === 'Buy' && styles.toggleActive]} onPress={() => setActiveTab('Buy')}>
@@ -1766,6 +2110,12 @@ const FuturesUI = () => {
         </View>
 
         {/* Margin / Leverage Row */}
+        {isSymbolSettingsLoading ? (
+          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+            <ShimmerBox height={36} borderRadius={8} style={{ flex: 1 }} />
+            <ShimmerBox height={36} borderRadius={8} style={{ flex: 0.8 }} />
+          </View>
+        ) : (
         <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
           <TouchableOpacity
             style={{
@@ -1817,6 +2167,7 @@ const FuturesUI = () => {
             <FastImage source={downIcon} style={{ width: 10, height: 10 }} resizeMode='contain' tintColor="#8E8E93" />
           </TouchableOpacity>
         </View>
+        )}
 
         {/* Order Type Dropdown */}
         <TouchableOpacity
@@ -1867,13 +2218,14 @@ const FuturesUI = () => {
                 borderWidth: 0.8,
                 borderRadius: 8,
                 height: 36,
+                ...fieldErrorBorder('trigger'),
               }}
             >
               <TextInput
                 ref={triggerPriceInputRef}
                 placeholder="Trigger Price"
                 placeholderTextColor="#8E8E93"
-                selectionColor={colors.cyanTheme || "#0AA8C5"}
+                selectionColor={colors.orangeTheme}
                 value={triggerPrice}
                 maxLength={(() => {
                   const tick = getTickSize(selectedCoin);
@@ -1900,6 +2252,7 @@ const FuturesUI = () => {
                 }}
               />
             </View>
+            {renderFieldError('trigger')}
           </View>
         )}
 
@@ -1917,6 +2270,7 @@ const FuturesUI = () => {
               borderWidth: 0.8,
               borderRadius: 8,
               height: 36,
+              ...fieldErrorBorder(orderType === 'Conditional' ? 'orderPrice' : 'price'),
             }}
           >
             {orderType !== 'Market' ? (
@@ -1930,9 +2284,11 @@ const FuturesUI = () => {
                 </TouchableOpacity>
                 <TextInput
                   ref={priceInputRef}
-                  placeholder="Price"
+                  placeholder={orderType === 'Limit' && Number(livePrice) > 0
+                    ? String(formatPriceByTick(Number(livePrice), selectedCoin))
+                    : "Price"}
                   placeholderTextColor="#8E8E93"
-                  selectionColor={colors.cyanTheme || "#0AA8C5"}
+                  selectionColor={colors.orangeTheme}
                   value={orderType === 'Conditional' ? conditionalPrice : price}
                   maxLength={(() => {
                     const tick = getTickSize(selectedCoin);
@@ -1951,7 +2307,18 @@ const FuturesUI = () => {
                     }
                   }}
                   onFocus={() => orderType === 'Conditional' ? setIsConditionalPriceFocused(true) : setIsPriceFocused(true)}
-                  onBlur={() => orderType === 'Conditional' ? setIsConditionalPriceFocused(false) : setIsPriceFocused(false)}
+                  onBlur={() => {
+                    if (orderType === 'Conditional') {
+                      setIsConditionalPriceFocused(false);
+                      return;
+                    }
+                    setIsPriceFocused(false);
+                    // Web parity: an emptied limit price falls back to the live price on blur.
+                    if (orderType === 'Limit' && !(parseFloat(price) > 0)) {
+                      const live = Number(livePrice) || Number(liveCoin?.mark_price) || Number(selectedCoin?.buy_price) || 0;
+                      if (live > 0) setPrice(String(formatPriceByTick(live, selectedCoin)));
+                    }
+                  }}
                   keyboardType="numeric"
                   textAlign="center"
                   style={{
@@ -1979,6 +2346,7 @@ const FuturesUI = () => {
               </View>
             )}
           </View>
+          {orderType === 'Conditional' ? renderFieldError('orderPrice') : renderFieldError('price')}
         </View>
 
         {/* Amount Input */}
@@ -1995,6 +2363,7 @@ const FuturesUI = () => {
               borderWidth: 0.8,
               borderRadius: 8,
               height: 36,
+              ...fieldErrorBorder('amount'),
             }}
           >
             <TouchableOpacity
@@ -2008,7 +2377,7 @@ const FuturesUI = () => {
               ref={amountInputRef}
               placeholder="Amount"
               placeholderTextColor="#8E8E93"
-              selectionColor={colors.cyanTheme || "#0AA8C5"}
+              selectionColor={colors.orangeTheme}
               value={amount}
               maxLength={(() => {
                 const isValueUnit = (contractUnit || '').includes('Value');
@@ -2050,7 +2419,7 @@ const FuturesUI = () => {
                 Keyboard.dismiss();
                 setIsAmountFocused(false);
                 setContractUnitDraft(contractUnit);
-                setIsContractUnitModalVisible(true);
+                contractUnitSheetRef.current?.open();
               }}
               activeOpacity={0.8}
             >
@@ -2064,6 +2433,9 @@ const FuturesUI = () => {
               <FastImage source={downIcon} style={{ width: 8, height: 8 }} resizeMode='contain' tintColor={themeColors.secondaryText} />
             </TouchableOpacity>
           </View>
+          {fieldErrorText('amount') ? renderFieldError('amount') : amountHint ? (
+            <AppText style={[fieldErrorStyles.hint, { color: themeColors.secondaryText }]}>{amountHint}</AppText>
+          ) : null}
         </View>
 
         {/* Slider */}
@@ -2093,7 +2465,7 @@ const FuturesUI = () => {
             ) : (
               <>
                 <AppText type={TWELVE}
-                  style={{ fontFamily: fontFamilyMedium }}>{parseFloat((Math.trunc(Number(futuresData?.balance?.available_balance ?? usdtFuturesWallet?.balance ?? 0) * 100000) / 100000).toFixed(5))} USDT</AppText>
+                  style={{ fontFamily: fontFamilyMedium }}>{parseFloat((Math.trunc(futuresAvailable * 100000) / 100000).toFixed(5))} USDT</AppText>
                 <TouchableOpacity
                   activeOpacity={0.7}
                   hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
@@ -2122,14 +2494,16 @@ const FuturesUI = () => {
             borderBottomColor: isDark ? colors.white : colors.black,
           }]}>Margin</AppText>
           <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 2 }}>
-            {(!futuresData || futuresData?.contract?.short_name !== selectedCoin?.short_name) ? (
+            {!userData ? (
+              <AppText type={TWELVE} style={{ fontFamily: fontFamilyMedium }}>-- / -- {quoteAsset}</AppText>
+            ) : (!futuresData || futuresData?.contract?.short_name !== selectedCoin?.short_name) ? (
               <ShimmerBox width={80} height={16} borderRadius={4} />
             ) : (
               <>
-                <AppText type={TWELVE} style={{ color: colors.green, fontFamily: fontFamilyMedium }}>0.00</AppText>
+                <AppText type={TWELVE} style={{ color: colors.green, fontFamily: fontFamilyMedium }}>{marginHeadroom.toFixed(marginDec)}</AppText>
                 <AppText type={TWELVE} style={{ marginHorizontal: 4, fontFamily: fontFamilyMedium }}>/</AppText>
-                <AppText type={TWELVE} style={{ color: colors.red, marginRight: 4, fontFamily: fontFamilyMedium }}>0.00</AppText>
-                <AppText type={TWELVE} style={{ fontFamily: fontFamilyMedium }}>USDT</AppText>
+                <AppText type={TWELVE} style={{ color: colors.red, marginRight: 4, fontFamily: fontFamilyMedium }}>{marginMax.toFixed(marginDec)}</AppText>
+                <AppText type={TWELVE} style={{ fontFamily: fontFamilyMedium }}>{quoteAsset}</AppText>
               </>
             )}
           </View>
@@ -2167,13 +2541,14 @@ const FuturesUI = () => {
                   borderWidth: 0.8,
                   borderRadius: 8,
                   height: 36,
+                  ...fieldErrorBorder('tp'),
                 }}
               >
                 <TextInput
                   ref={tpInputRef}
                   placeholder="TP Price"
                   placeholderTextColor="#8E8E93"
-                  selectionColor={colors.cyanTheme || "#0AA8C5"}
+                  selectionColor={colors.orangeTheme}
                   value={formTp}
                   maxLength={(() => {
                     const tick = getTickSize(selectedCoin);
@@ -2200,6 +2575,7 @@ const FuturesUI = () => {
                   }}
                 />
               </View>
+              {renderFieldError('tp')}
             </View>
 
             {/* SL Input */}
@@ -2214,13 +2590,14 @@ const FuturesUI = () => {
                   borderWidth: 0.8,
                   borderRadius: 8,
                   height: 36,
+                  ...fieldErrorBorder('sl'),
                 }}
               >
                 <TextInput
                   ref={slInputRef}
                   placeholder="SL Price"
                   placeholderTextColor="#8E8E93"
-                  selectionColor={colors.cyanTheme || "#0AA8C5"}
+                  selectionColor={colors.orangeTheme}
                   value={formSl}
                   maxLength={(() => {
                     const tick = getTickSize(selectedCoin);
@@ -2247,6 +2624,7 @@ const FuturesUI = () => {
                   }}
                 />
               </View>
+              {renderFieldError('sl')}
             </View>
           </View>
         )}
@@ -2293,7 +2671,7 @@ const FuturesUI = () => {
                     onChangeText={setSlippagePct}
                     placeholder="0.01~2"
                     placeholderTextColor="#8E8E93"
-                    selectionColor={colors.cyanTheme || "#0AA8C5"}
+                    selectionColor={colors.orangeTheme}
                     keyboardType="numeric"
                     textAlign="center"
                     style={{
@@ -2317,10 +2695,7 @@ const FuturesUI = () => {
           <AppText type={TWELVE} color={themeColors.secondaryText}>TIF</AppText>
           <TouchableOpacity
             style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-            onPress={() => {
-              setTifDraft(tif);
-              setIsTifModalVisible(true);
-            }}
+            onPress={() => tifSheetRef.current?.open()}
             activeOpacity={0.8}
           >
             <AppText type={TWELVE} weight={SEMI_BOLD}>{postOnly ? 'GTX' : tif}</AppText>
@@ -2330,7 +2705,6 @@ const FuturesUI = () => {
 
         {/* Buttons */}
         {(() => {
-          const { maxText, costText } = resolveMaxAndCost();
           const isKycVerified = userData?.kycVerified ?? userData?.kyc_verified ?? (String(userData?.kyc_status ?? userData?.kycStatus ?? "").toLowerCase() === "approved");
           return (
             <View style={{ width: '100%', marginBottom: 12 }}>
@@ -2412,6 +2786,13 @@ const FuturesUI = () => {
                   )}
                 </View>
               </View>
+
+              <View style={[styles.feeRateBox, { backgroundColor: themeColors.card }]}>
+                <AppText type={TWELVE} color={themeColors.secondaryText}>Fee rate</AppText>
+                <AppText type={TWELVE}>
+                  Maker {resolveTradeFeeLabel(futuresVipFees, selectedCoin?.maker_fee_rate, "maker", true)} / Taker {resolveTradeFeeLabel(futuresVipFees, selectedCoin?.taker_fee_rate, "taker", true)}
+                </AppText>
+              </View>
             </View>
           );
         })()}
@@ -2429,7 +2810,7 @@ const FuturesUI = () => {
   ], [futuresPositions, futuresOpenOrders]);
 
   const renderBottomTabs = () => (
-    <View style={[styles.bottomTabsContainer, { flexDirection: "row", marginTop: 6, alignItems: "center", height: 40, paddingHorizontal: 14 }]}>
+    <View style={[styles.bottomTabsContainer, { flexDirection: "row", marginTop: 6, alignItems: "center", height: 40 }]}>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -2455,10 +2836,10 @@ const FuturesUI = () => {
             </AppText>
             <View
               style={{
-                width: 24,
-                height: 3.5,
+                width: 22,
+                height: 2.5,
                 marginTop: 4,
-                backgroundColor: activeHistoryTab === t.id ? (colors.cyanTheme || "#0AA8C5") : "transparent",
+                backgroundColor: activeHistoryTab === t.id ? (isDark ? colors.white : colors.black) : "transparent",
                 borderRadius: 2,
               }}
             />
@@ -2466,36 +2847,6 @@ const FuturesUI = () => {
         ))}
       </ScrollView>
 
-      <TouchableOpacity
-        activeOpacity={0.7}
-        onPress={() => {
-          if (!userData) {
-            showError("Please login first to view futures history");
-            navigation.navigate(LOGIN_SCREEN);
-            return;
-          }
-          if (liveCoin) {
-            navigation.navigate('FutureHistoryScreen', { selectedCoin: liveCoin, initialTab: activeHistoryTab });
-          }
-        }}
-        style={{
-          paddingLeft: 10,
-          paddingRight: 4,
-          paddingVertical: 4,
-          justifyContent: "center",
-          alignItems: "center",
-        }}
-        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-        accessibilityRole="button"
-        accessibilityLabel="Futures History"
-      >
-        <FastImage
-          source={historyIcon}
-          style={{ width: 18, height: 18 }}
-          tintColor={isDark ? colors.white : colors.black}
-          resizeMode="contain"
-        />
-      </TouchableOpacity>
     </View>
   );
 
@@ -2548,38 +2899,21 @@ const FuturesUI = () => {
   };
 
   return (
-    <View style={[styles.container, { backgroundColor: themeColors.background }]}>
+    <View
+      style={[styles.container, { backgroundColor: themeColors.background }]}
+      onTouchStart={blurFocusedInputOnOutsideTouch}
+    >
       {renderHeader()}
-      {viewMode === "candles" ? (
-        <FutureChartScreen
-          isEmbedded={true}
-          route={{
-            params: {
-              coin: liveCoin,
-              tradeType: 'Future',
-            },
-          }}
-          navigation={navigation}
-          onTradePress={(action) => {
-            setViewMode("trade");
-            if (action) {
-              setActiveTab(action === "sell" || action === "Sell" ? "Sell" : "Buy");
-            }
-          }}
-        />
-      ) : (
-        <ScrollView showsVerticalScrollIndicator={false}>
-          <View style={styles.mainContent}>
-            {renderOrderForm()}
-            {renderOrderBook()}
-          </View>
-          <View style={styles.divider} />
-          {renderBottomTabs()}
-          {renderHistoryContent()}
-        </ScrollView>
-      )}
+      <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        <View style={styles.mainContent}>
+          {renderOrderBook()}
+          {renderOrderForm()}
+        </View>
+        <View style={styles.divider} />
+        {renderBottomTabs()}
+        {renderHistoryContent()}
 
-      {/* Margin Mode Modal */}
+        {/* Margin Mode Modal */}
         <Modal
           visible={isMarginModeModalVisible}
           transparent
@@ -2591,7 +2925,7 @@ const FuturesUI = () => {
             onPress={() => setIsMarginModeModalVisible(false)}
             style={{
               flex: 1,
-              backgroundColor: "rgba(0,0,0,0.6)",
+              backgroundColor: "#0006",
               justifyContent: "flex-end",
             }}
           >
@@ -2599,111 +2933,63 @@ const FuturesUI = () => {
               activeOpacity={1}
               onPress={(e) => e?.stopPropagation?.()}
               style={{
-                backgroundColor: "transparent",
-                borderTopLeftRadius: 24,
-                borderTopRightRadius: 24,
-                borderTopWidth: 1,
-                borderLeftWidth: 1,
-                borderRightWidth: 1,
-                borderColor: isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.08)",
+                backgroundColor: isDark ? colors.newThemeColor : (themeColors.background || "#FFFFFF"),
+                borderTopLeftRadius: 20,
+                borderTopRightRadius: 20,
                 paddingHorizontal: 16,
                 paddingTop: 12,
                 paddingBottom: Platform.OS === 'ios' ? 34 : 20,
-                overflow: "hidden",
               }}
             >
-              <BlurView
-                style={StyleSheet.absoluteFill}
-                blurType="light"
-                blurAmount={20}
-                reducedTransparencyFallbackColor="#111214"
-              />
-              <View style={[StyleSheet.absoluteFill, { backgroundColor: isDark ? "rgba(10, 12, 16, 0.68)" : "rgba(255, 255, 255, 0.85)" }]} />
-              {isDark && (
-                <>
-                  <LinearGradient
-                    colors={[
-                      "rgba(16, 185, 129, 0.10)",
-                      "rgba(6, 182, 212, 0.04)",
-                      "rgba(16, 185, 129, 0.02)",
-                      "rgba(16, 185, 129, 0.07)",
-                    ]}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={StyleSheet.absoluteFill}
-                    pointerEvents="none"
-                  />
-                  <LinearGradient
-                    colors={["transparent", "rgba(16, 185, 129, 0.04)", "transparent"]}
-                    start={{ x: 0, y: 0.5 }}
-                    end={{ x: 1, y: 0.5 }}
-                    style={StyleSheet.absoluteFill}
-                    pointerEvents="none"
-                  />
-                </>
-              )}
-              <View style={{ alignItems: "center", marginBottom: 8 }}>
-                <View style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: "rgba(255, 255, 255, 0.2)" }} />
-              </View>
               <View>
                 <View
                   style={{
                     flexDirection: "row",
-                    alignItems: "flex-start",
                     justifyContent: "space-between",
-                    marginBottom: 6,
-                    paddingBottom: 2,
+                    alignItems: "center",
+                    paddingTop: 4,
+                    paddingBottom: 6,
                   }}
                 >
-                  <View style={{ flex: 1 }}>
-                    <AppText weight={BOLD} style={{ fontSize: 20, color: themeColors.text }}>
-                      Margin Mode
-                    </AppText>
-                    <AppText
-                      weight={MEDIUM}
-                      style={{
-                        fontSize: 13,
-                        color: isDark ? "#8E95A3" : "#6B7280",
-                        marginTop: 4,
-                      }}
-                    >
-                      Select the margin mode you want to use for placing your order.
-                    </AppText>
-                  </View>
+                  <AppText weight={BOLD} style={{ fontSize: 18, color: themeColors.text }}>
+                    Margin Mode
+                  </AppText>
                   <TouchableOpacity
                     onPress={() => setIsMarginModeModalVisible(false)}
-                    hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-                    style={{
-                      padding: 4,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    style={{ padding: 6 }}
                   >
-                    <X color={isDark ? "#9CA3AF" : themeColors.text} size={20} strokeWidth={2} />
+                    <X color={themeColors.secondaryText} size={16} strokeWidth={2} />
                   </TouchableOpacity>
                 </View>
+                <AppText
+                  style={{
+                    color: themeColors.secondaryText,
+                    fontSize: 13,
+                    marginBottom: 16,
+                  }}
+                >
+                  Select the margin mode you want to use for placing your order.
+                </AppText>
 
-                <View style={{ marginTop: 12 }}>
+                <View>
                   {[
                     {
                       name: "Isolated",
                       description:
                         "In isolated margin mode, the position margin is the allocated amount, and your loss is limited to it upon liquidation. You can also adjust the margin for positions in this mode.",
                       type: "isolated",
-                      gradientColors: ["rgba(124, 58, 237, 0.2)", "rgba(99, 102, 241, 0.2)"],
-                      iconColor: "#A78BFA",
                     },
                     {
                       name: "Cross",
                       description:
                         "In cross margin mode, the entire account balance is used as margin, and you may lose it all upon liquidation.",
                       type: "cross",
-                      gradientColors: ["rgba(6, 182, 212, 0.2)", "rgba(14, 165, 233, 0.2)"],
-                      iconColor: "#06B6D4",
                     },
                   ].map((item) => {
                     const isSelected = marginModeDraft === item.name;
-                    const activeColor = colors.cyanTheme || "#0AA8C5";
+                    const activeColor = colors.orangeTheme;
+                    const iconStroke = isSelected ? activeColor : themeColors.secondaryText;
                     return (
                       <TouchableOpacity
                         key={item.name}
@@ -2711,40 +2997,36 @@ const FuturesUI = () => {
                         onPress={() => setMarginModeDraft(item.name)}
                         style={{
                           backgroundColor: isSelected
-                            ? (isDark ? "rgba(6, 182, 212, 0.08)" : "rgba(6, 182, 212, 0.06)")
-                            : (isDark ? "rgba(255, 255, 255, 0.03)" : "#F8FAFC"),
+                            ? (isDark ? "rgba(209, 170, 103, 0.10)" : "#FBF5EA")
+                            : (isDark ? (darkTheme.darkThemeInputColor || "#1E1E24") : "#F5F6F8"),
                           borderWidth: isSelected ? 1.5 : 1,
                           borderColor: isSelected
                             ? activeColor
-                            : (isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0"),
-                          borderRadius: 14,
+                            : (isDark ? "rgba(255, 255, 255, 0.08)" : "#E5E7EB"),
+                          borderRadius: 12,
                           padding: 14,
                           marginBottom: 12,
                           flexDirection: "row",
                           alignItems: "center",
                         }}
                       >
-                        {/* Left Icon Badge with Subtle Gradient */}
-                        <LinearGradient
-                          colors={isSelected ? ["rgba(6, 182, 212, 0.25)", "rgba(14, 165, 233, 0.15)"] : item.gradientColors}
-                          start={{ x: 0, y: 0 }}
-                          end={{ x: 1, y: 1 }}
+                        {/* Left Icon Badge */}
+                        <View
                           style={{
-                            width: 44,
-                            height: 44,
-                            borderRadius: 12,
+                            width: 40,
+                            height: 40,
+                            borderRadius: 10,
+                            backgroundColor: isDark ? "rgba(255, 255, 255, 0.06)" : "#E9ECEF",
                             justifyContent: "center",
                             alignItems: "center",
                             marginRight: 12,
-                            borderWidth: 1,
-                            borderColor: isSelected ? "rgba(6, 182, 212, 0.4)" : "rgba(255, 255, 255, 0.08)",
                           }}
                         >
                           {item.type === "isolated" ? (
                             <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
                               <Path
                                 d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"
-                                stroke={isSelected ? activeColor : (isDark ? "#A0AEC0" : "#64748B")}
+                                stroke={iconStroke}
                                 strokeWidth={2}
                                 strokeLinecap="round"
                                 strokeLinejoin="round"
@@ -2753,14 +3035,14 @@ const FuturesUI = () => {
                                 cx={9}
                                 cy={7}
                                 r={4}
-                                stroke={isSelected ? activeColor : (isDark ? "#A0AEC0" : "#64748B")}
+                                stroke={iconStroke}
                                 strokeWidth={2}
                                 strokeLinecap="round"
                                 strokeLinejoin="round"
                               />
                               <Path
                                 d="M19 8v6M22 11h-6"
-                                stroke={isSelected ? activeColor : (isDark ? "#A0AEC0" : "#64748B")}
+                                stroke={iconStroke}
                                 strokeWidth={2}
                                 strokeLinecap="round"
                               />
@@ -2769,7 +3051,7 @@ const FuturesUI = () => {
                             <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
                               <Path
                                 d="M17 21v-2a4 4 0 0 0-3-3.87M9 20H4a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4h12a4 4 0 0 1 4 4v2"
-                                stroke={isSelected ? activeColor : (isDark ? "#A0AEC0" : "#64748B")}
+                                stroke={iconStroke}
                                 strokeWidth={2}
                                 strokeLinecap="round"
                                 strokeLinejoin="round"
@@ -2778,28 +3060,28 @@ const FuturesUI = () => {
                                 cx={9}
                                 cy={7}
                                 r={4}
-                                stroke={isSelected ? activeColor : (isDark ? "#A0AEC0" : "#64748B")}
+                                stroke={iconStroke}
                                 strokeWidth={2}
                                 strokeLinecap="round"
                                 strokeLinejoin="round"
                               />
                               <Path
                                 d="M6 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"
-                                stroke={isSelected ? activeColor : (isDark ? "#A0AEC0" : "#64748B")}
+                                stroke={iconStroke}
                                 strokeWidth={2}
                                 strokeLinecap="round"
                                 strokeLinejoin="round"
                               />
                             </Svg>
                           )}
-                        </LinearGradient>
+                        </View>
 
                         {/* Middle Content */}
                         <View style={{ flex: 1, marginRight: 10 }}>
                           <AppText
-                            weight={BOLD}
+                            weight={SEMI_BOLD}
                             style={{
-                              color: isSelected ? (isDark ? "#FFFFFF" : "#0F172A") : themeColors.text,
+                              color: themeColors.text,
                               fontSize: 15,
                               marginBottom: 4,
                             }}
@@ -2808,7 +3090,7 @@ const FuturesUI = () => {
                           </AppText>
                           <AppText
                             style={{
-                              color: isDark ? "#8E95A3" : "#64748B",
+                              color: themeColors.secondaryText,
                               fontSize: 12,
                               lineHeight: 17,
                             }}
@@ -2826,7 +3108,7 @@ const FuturesUI = () => {
                             borderWidth: 2,
                             borderColor: isSelected
                               ? activeColor
-                              : (isDark ? "rgba(255, 255, 255, 0.2)" : "#CBD5E1"),
+                              : (isDark ? "rgba(255, 255, 255, 0.3)" : "#C7C7CC"),
                             justifyContent: "center",
                             alignItems: "center",
                             backgroundColor: "transparent",
@@ -2851,11 +3133,9 @@ const FuturesUI = () => {
                   <View
                     style={{
                       backgroundColor: isDark
-                        ? "rgba(255, 255, 255, 0.04)"
-                        : "rgba(0, 0, 0, 0.03)",
-                      borderRadius: 12,
-                      borderWidth: 1,
-                      borderColor: isDark ? "rgba(255, 255, 255, 0.06)" : "rgba(0, 0, 0, 0.05)",
+                        ? (darkTheme.darkThemeInputColor || "rgba(255, 255, 255, 0.04)")
+                        : "#F5F6F8",
+                      borderRadius: 10,
                       padding: 12,
                       flexDirection: "row",
                       alignItems: "center",
@@ -2863,10 +3143,10 @@ const FuturesUI = () => {
                       marginTop: 4,
                     }}
                   >
-                    <Info size={16} color={isDark ? "#8E95A3" : "#64748B"} strokeWidth={2} />
+                    <Info size={16} color={themeColors.secondaryText} strokeWidth={1.8} />
                     <AppText
                       style={{
-                        color: isDark ? "#8E95A3" : "#64748B",
+                        color: themeColors.secondaryText,
                         fontSize: 12,
                         lineHeight: 16,
                         marginLeft: 8,
@@ -2879,8 +3159,8 @@ const FuturesUI = () => {
 
                   {/* Batch Adjust Margin Mode Row */}
                   <TouchableOpacity
-                    activeOpacity={0.7}
-                    onPress={() => setBatchAdjustMarginMode(prev => !prev)}
+                    activeOpacity={0.8}
+                    onPress={openBatchAdjustDrawer}
                     style={{
                       flexDirection: "row",
                       justifyContent: "space-between",
@@ -2892,35 +3172,51 @@ const FuturesUI = () => {
                     <AppText weight={MEDIUM} style={{ fontSize: 14, color: themeColors.text }}>
                       Batch Adjust Margin Mode
                     </AppText>
-                    <View pointerEvents="none">
+                    <View style={{ flexDirection: "row", alignItems: "center" }}>
+                      {batchAdjustActive && (
+                        <AppText style={{ fontSize: 12, color: themeColors.secondaryText, marginRight: 8 }}>
+                          {batchAdjustTrail}
+                        </AppText>
+                      )}
                       <ToggleSwitch
-                        value={batchAdjustMarginMode}
-                        onValueChange={setBatchAdjustMarginMode}
+                        value={batchAdjustActive}
+                        onValueChange={openBatchAdjustDrawer}
                         isDark={isDark}
-                        activeColor={colors.cyanTheme || "#0AA8C5"}
                       />
                     </View>
                   </TouchableOpacity>
 
+                  {marginModeLocked && (
+                    <AppText
+                      style={{
+                        color: colors.orangeTheme,
+                        fontSize: 12,
+                        lineHeight: 16,
+                        marginBottom: 12,
+                      }}
+                    >
+                      Mode can't change while you have an open order or position.
+                    </AppText>
+                  )}
+
                   {/* Continue Button */}
                   <TouchableOpacity
                     activeOpacity={0.85}
-                    onPress={() => {
-                      setMarginMode(marginModeDraft);
-                      setIsMarginModeModalVisible(false);
-                      marginModeSheetRef?.current?.close?.();
-                    }}
+                    disabled={isSavingMarginMode || marginModeLocked || marginModeDraft === marginMode}
+                    onPress={confirmMarginMode}
                     style={{
-                      backgroundColor: colors.cyanTheme || "#0AA8C5",
+                      backgroundColor: colors.orangeTheme,
                       borderRadius: 24,
                       paddingVertical: 14,
                       alignItems: "center",
                       justifyContent: "center",
+                      marginTop: 4,
                       marginBottom: 6,
+                      opacity: isSavingMarginMode || marginModeLocked || marginModeDraft === marginMode ? 0.6 : 1,
                     }}
                   >
-                    <AppText weight={BOLD} style={{ color: "#FFFFFF", fontSize: 16 }}>
-                      Continue
+                    <AppText weight={SEMI_BOLD} style={{ color: "#FFFFFF", fontSize: 16 }}>
+                      {isSavingMarginMode ? "Saving…" : "Confirm"}
                     </AppText>
                   </TouchableOpacity>
                 </View>
@@ -2929,714 +3225,311 @@ const FuturesUI = () => {
           </TouchableOpacity>
         </Modal>
 
-        {/* Contract Unit Preferences Modal */}
-        <Modal
-          visible={isContractUnitModalVisible}
-          transparent={true}
-          animationType="fade"
-          onRequestClose={() => setIsContractUnitModalVisible(false)}
-        >
-          <TouchableOpacity
-            activeOpacity={1}
-            onPress={() => setIsContractUnitModalVisible(false)}
-            style={{
-              flex: 1,
-              backgroundColor: "rgba(0,0,0,0.6)",
-              justifyContent: "flex-end",
-            }}
-          >
-            <TouchableOpacity
-              activeOpacity={1}
-              onPress={(e) => e?.stopPropagation?.()}
-              style={{
-                backgroundColor: "transparent",
-                borderTopLeftRadius: 24,
-                borderTopRightRadius: 24,
-                borderTopWidth: 1,
-                borderLeftWidth: 1,
-                borderRightWidth: 1,
-                borderColor: isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.08)",
-                paddingHorizontal: 16,
-                paddingTop: 12,
-                paddingBottom: Platform.OS === 'ios' ? 34 : 20,
-                overflow: "hidden",
-              }}
-            >
-              <BlurView
-                style={StyleSheet.absoluteFill}
-                blurType="light"
-                blurAmount={20}
-                reducedTransparencyFallbackColor="#111214"
-              />
-              <View style={[StyleSheet.absoluteFill, { backgroundColor: isDark ? "rgba(10, 12, 16, 0.68)" : "rgba(255, 255, 255, 0.85)" }]} />
-              {isDark && (
-                <>
-                  <LinearGradient
-                    colors={[
-                      "rgba(16, 185, 129, 0.10)",
-                      "rgba(6, 182, 212, 0.04)",
-                      "rgba(16, 185, 129, 0.02)",
-                      "rgba(16, 185, 129, 0.07)",
-                    ]}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={StyleSheet.absoluteFill}
-                    pointerEvents="none"
-                  />
-                  <LinearGradient
-                    colors={["transparent", "rgba(16, 185, 129, 0.04)", "transparent"]}
-                    start={{ x: 0, y: 0.5 }}
-                    end={{ x: 1, y: 0.5 }}
-                    style={StyleSheet.absoluteFill}
-                    pointerEvents="none"
-                  />
-                </>
-              )}
-              <View style={{ alignItems: "center", marginBottom: 8 }}>
-                <View style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: "rgba(255, 255, 255, 0.2)" }} />
-              </View>
-              <View>
-                <View
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "flex-start",
-                    justifyContent: "space-between",
-                    marginBottom: 6,
-                    paddingBottom: 2,
-                  }}
-                >
-                  <View style={{ flex: 1 }}>
-                    <AppText weight={BOLD} style={{ fontSize: 20, color: themeColors.text }}>
-                      Contract Unit Settings
-                    </AppText>
-                    <AppText
-                      weight={MEDIUM}
-                      style={{
-                        fontSize: 13,
-                        color: isDark ? "#8E95A3" : "#6B7280",
-                        marginTop: 4,
-                      }}
-                    >
-                      Choose your preferred unit for entering order size.
-                    </AppText>
-                  </View>
-                  <TouchableOpacity
-                    onPress={() => setIsContractUnitModalVisible(false)}
-                    hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-                    style={{
-                      padding: 4,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <X color={isDark ? "#9CA3AF" : themeColors.text} size={20} strokeWidth={2} />
-                  </TouchableOpacity>
-                </View>
+        <FuturesBatchAdjustDrawer
+          visible={isBatchAdjustVisible}
+          onClose={() => setIsBatchAdjustVisible(false)}
+          maxLeverage={Number(selectedCoin?.max_leverage) || 125}
+          draft={batchAdjustDraft}
+          onDraftChange={setBatchAdjustDraft}
+          onConfirm={confirmBatchAdjust}
+          isDark={isDark}
+          themeColors={themeColors}
+        />
 
-                <View style={{ marginTop: 12 }}>
-                  {[
-                    {
-                      name: `Amount (${currentBaseAsset})`,
-                      description: `Order size is entered in ${currentBaseAsset} (base asset).`,
-                    },
-                    {
-                      name: `Value (${currentQuoteAsset})`,
-                      description: `Order size is entered in ${currentQuoteAsset} (notional / margin asset).`,
-                    },
-                  ].map((item) => {
-                    const isSelected = contractUnitDraft === item.name;
-                    const activeColor = colors.cyanTheme || "#0AA8C5";
-                    return (
-                      <TouchableOpacity
-                        key={item.name}
-                        activeOpacity={0.8}
-                        onPress={() => setContractUnitDraft(item.name)}
-                        style={{
-                          backgroundColor: isSelected
-                            ? (isDark ? "rgba(6, 182, 212, 0.08)" : "rgba(6, 182, 212, 0.06)")
-                            : (isDark ? "rgba(255, 255, 255, 0.03)" : "#F8FAFC"),
-                          borderWidth: isSelected ? 1.5 : 1,
-                          borderColor: isSelected
-                            ? activeColor
-                            : (isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0"),
-                          borderRadius: 14,
-                          padding: 14,
-                          marginBottom: 12,
-                          flexDirection: "row",
-                          alignItems: "center",
-                        }}
-                      >
-                        <View style={{ flex: 1, marginRight: 10 }}>
-                          <AppText
-                            weight={BOLD}
-                            style={{
-                              color: isSelected ? (isDark ? "#FFFFFF" : "#0F172A") : themeColors.text,
-                              fontSize: 15,
-                              marginBottom: 4,
-                            }}
-                          >
-                            {item.name}
-                          </AppText>
-                          <AppText
-                            style={{
-                              color: isDark ? "#8E95A3" : "#64748B",
-                              fontSize: 12,
-                              lineHeight: 17,
-                            }}
-                          >
-                            {item.description}
-                          </AppText>
-                        </View>
-
-                        <View
-                          style={{
-                            width: 22,
-                            height: 22,
-                            borderRadius: 11,
-                            borderWidth: 2,
-                            borderColor: isSelected
-                              ? activeColor
-                              : (isDark ? "rgba(255, 255, 255, 0.2)" : "#CBD5E1"),
-                            justifyContent: "center",
-                            alignItems: "center",
-                            backgroundColor: "transparent",
-                          }}
-                        >
-                          {isSelected && (
-                            <View
-                              style={{
-                                width: 11,
-                                height: 11,
-                                borderRadius: 5.5,
-                                backgroundColor: activeColor,
-                              }}
-                            />
-                          )}
-                        </View>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                <TouchableOpacity
-                  activeOpacity={0.85}
-                  onPress={() => {
-                    if (contractUnit !== contractUnitDraft) {
-                      setSliderValue(0);
-                      setAmount('');
-                    }
-                    setContractUnit(contractUnitDraft);
-                    setIsContractUnitModalVisible(false);
-                  }}
-                  style={{
-                    height: 48,
-                    backgroundColor: colors.cyanTheme || "#0AA8C5",
-                    borderRadius: 24,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    marginTop: 8,
-                    marginBottom: 8,
-                  }}
-                >
-                  <AppText weight={BOLD} style={{ color: "#FFFFFF", fontSize: 16 }}>
-                    Confirm
-                  </AppText>
-                </TouchableOpacity>
-              </View>
-            </TouchableOpacity>
-          </TouchableOpacity>
-        </Modal>
-
-        {/* TIF Modal */}
-        <Modal
-          visible={isTifModalVisible}
-          transparent={true}
-          animationType="fade"
-          onRequestClose={() => setIsTifModalVisible(false)}
-        >
-          <TouchableOpacity
-            activeOpacity={1}
-            onPress={() => setIsTifModalVisible(false)}
-            style={{
-              flex: 1,
-              backgroundColor: "rgba(0,0,0,0.6)",
-              justifyContent: "flex-end",
-            }}
-          >
-            <TouchableOpacity
-              activeOpacity={1}
-              onPress={(e) => e?.stopPropagation?.()}
-              style={{
-                backgroundColor: "transparent",
-                borderTopLeftRadius: 24,
-                borderTopRightRadius: 24,
-                borderTopWidth: 1,
-                borderLeftWidth: 1,
-                borderRightWidth: 1,
-                borderColor: isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.08)",
-                paddingHorizontal: 16,
-                paddingTop: 12,
-                paddingBottom: Platform.OS === 'ios' ? 34 : 20,
-                overflow: "hidden",
-              }}
-            >
-              <BlurView
-                style={StyleSheet.absoluteFill}
-                blurType="light"
-                blurAmount={20}
-                reducedTransparencyFallbackColor="#111214"
-              />
-              <View style={[StyleSheet.absoluteFill, { backgroundColor: isDark ? "rgba(10, 12, 16, 0.68)" : "rgba(255, 255, 255, 0.85)" }]} />
-              {isDark && (
-                <>
-                  <LinearGradient
-                    colors={[
-                      "rgba(16, 185, 129, 0.10)",
-                      "rgba(6, 182, 212, 0.04)",
-                      "rgba(16, 185, 129, 0.02)",
-                      "rgba(16, 185, 129, 0.07)",
-                    ]}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={StyleSheet.absoluteFill}
-                    pointerEvents="none"
-                  />
-                  <LinearGradient
-                    colors={["transparent", "rgba(16, 185, 129, 0.04)", "transparent"]}
-                    start={{ x: 0, y: 0.5 }}
-                    end={{ x: 1, y: 0.5 }}
-                    style={StyleSheet.absoluteFill}
-                    pointerEvents="none"
-                  />
-                </>
-              )}
-              <View style={{ alignItems: "center", marginBottom: 8 }}>
-                <View style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: "rgba(255, 255, 255, 0.2)" }} />
-              </View>
-              <View>
-                <View
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "flex-start",
-                    justifyContent: "space-between",
-                    marginBottom: 6,
-                    paddingBottom: 2,
-                  }}
-                >
-                  <View style={{ flex: 1 }}>
-                    <AppText weight={BOLD} style={{ fontSize: 20, color: themeColors.text }}>
-                      Time in Force (TIF)
-                    </AppText>
-                    <AppText
-                      weight={MEDIUM}
-                      style={{
-                        fontSize: 13,
-                        color: isDark ? "#8E95A3" : "#6B7280",
-                        marginTop: 4,
-                      }}
-                    >
-                      Select order validity duration and execution rule.
-                    </AppText>
-                  </View>
-                  <TouchableOpacity
-                    onPress={() => setIsTifModalVisible(false)}
-                    hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-                    style={{
-                      padding: 4,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <X color={isDark ? "#9CA3AF" : themeColors.text} size={20} strokeWidth={2} />
-                  </TouchableOpacity>
-                </View>
-
-                <View style={{ marginTop: 12 }}>
-                  {[
-                    { id: 'GTC', label: 'GTC (Good Till Cancelled)', desc: 'Remain in effect until fully filled or cancelled' },
-                    { id: 'IOC', label: 'IOC (Immediate or Cancel)', desc: 'Fill all or part of the order immediately and cancel the remaining unfilled part' },
-                    { id: 'FOK', label: 'FOK (Fill or Kill)', desc: 'Must be filled immediately, otherwise it will be cancelled' },
-                  ].map((item) => {
-                    const isSelected = (tifDraft || tif) === item.id;
-                    const activeColor = colors.cyanTheme || "#0AA8C5";
-                    return (
-                      <TouchableOpacity
-                        key={item.id}
-                        activeOpacity={0.8}
-                        onPress={() => setTifDraft(item.id)}
-                        style={{
-                          backgroundColor: isSelected
-                            ? (isDark ? "rgba(6, 182, 212, 0.08)" : "rgba(6, 182, 212, 0.06)")
-                            : (isDark ? "rgba(255, 255, 255, 0.03)" : "#F8FAFC"),
-                          borderWidth: isSelected ? 1.5 : 1,
-                          borderColor: isSelected
-                            ? activeColor
-                            : (isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0"),
-                          borderRadius: 14,
-                          padding: 14,
-                          marginBottom: 12,
-                          flexDirection: "row",
-                          alignItems: "center",
-                        }}
-                      >
-                        <View style={{ flex: 1, paddingRight: 10 }}>
-                          <AppText
-                            weight={BOLD}
-                            style={{
-                              color: isSelected ? (isDark ? "#FFFFFF" : "#0F172A") : themeColors.text,
-                              fontSize: 15,
-                              marginBottom: 4,
-                            }}
-                          >
-                            {item.label}
-                          </AppText>
-                          <AppText
-                            style={{
-                              color: isDark ? "#8E95A3" : "#64748B",
-                              fontSize: 12,
-                              lineHeight: 17,
-                            }}
-                          >
-                            {item.desc}
-                          </AppText>
-                        </View>
-
-                        <View
-                          style={{
-                            width: 22,
-                            height: 22,
-                            borderRadius: 11,
-                            borderWidth: 2,
-                            borderColor: isSelected
-                              ? activeColor
-                              : (isDark ? "rgba(255, 255, 255, 0.2)" : "#CBD5E1"),
-                            justifyContent: "center",
-                            alignItems: "center",
-                            backgroundColor: "transparent",
-                          }}
-                        >
-                          {isSelected && (
-                            <View
-                              style={{
-                                width: 11,
-                                height: 11,
-                                borderRadius: 5.5,
-                                backgroundColor: activeColor,
-                              }}
-                            />
-                          )}
-                        </View>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                <TouchableOpacity
-                  activeOpacity={0.85}
-                  onPress={() => {
-                    setTif(tifDraft || tif);
-                    setIsTifModalVisible(false);
-                  }}
-                  style={{
-                    height: 48,
-                    backgroundColor: colors.cyanTheme || "#0AA8C5",
-                    borderRadius: 24,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    marginTop: 8,
-                    marginBottom: 8,
-                  }}
-                >
-                  <AppText weight={BOLD} style={{ color: "#FFFFFF", fontSize: 16 }}>
-                    Confirm
-                  </AppText>
-                </TouchableOpacity>
-              </View>
-            </TouchableOpacity>
-          </TouchableOpacity>
-        </Modal>
-
-      {/* Adjust Leverage Modal (Native 0-lag slide) */}
-      <Modal
-        visible={isLeverageModalVisible}
-        transparent={true}
-        animationType="slide"
-        statusBarTranslucent={true}
-        onRequestClose={() => setIsLeverageModalVisible(false)}
-      >
-        <TouchableOpacity
-          activeOpacity={1}
-          onPress={() => setIsLeverageModalVisible(false)}
-          style={{
-            flex: 1,
-            backgroundColor: "rgba(0,0,0,0.6)",
-            justifyContent: "flex-end",
+        {/* Contract Unit Preferences Sheet */}
+        <RBSheet
+          ref={contractUnitSheetRef}
+          keyboardAvoidingViewEnabled={false}
+          customModalProps={{ statusBarTranslucent: true }}
+          closeOnDragDown={true}
+          closeOnPressMask={true}
+          height={450}
+          animationType="slide"
+          customStyles={{
+            container: {
+              backgroundColor: themeColors.background,
+              borderTopLeftRadius: 20,
+              borderTopRightRadius: 20,
+              paddingHorizontal: 20,
+            },
+            wrapper: {
+              backgroundColor: "#0006",
+            },
+            draggableIcon: {
+              backgroundColor: themeColors.themeBorderColor || "#ccc",
+              width: 40,
+            },
           }}
         >
-          <TouchableOpacity
-            activeOpacity={1}
-            onPress={(e) => e?.stopPropagation?.()}
-            style={{
-              backgroundColor: "transparent",
-              height: 640,
-              borderTopLeftRadius: 24,
-              borderTopRightRadius: 24,
-              borderTopWidth: 1,
-              borderLeftWidth: 1,
-              borderRightWidth: 1,
-              borderColor: isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.08)",
-              paddingHorizontal: 16,
-              paddingTop: 12,
-              paddingBottom: 16,
-              overflow: "hidden",
-            }}
-          >
-            <BlurView
-              style={StyleSheet.absoluteFill}
-              blurType="light"
-              blurAmount={20}
-              reducedTransparencyFallbackColor="#111214"
-            />
-            <View style={[StyleSheet.absoluteFill, { backgroundColor: isDark ? "rgba(10, 12, 16, 0.68)" : "rgba(255, 255, 255, 0.85)" }]} />
-            {isDark && (
-              <>
-                <LinearGradient
-                  colors={[
-                    "rgba(16, 185, 129, 0.10)",
-                    "rgba(6, 182, 212, 0.04)",
-                    "rgba(16, 185, 129, 0.02)",
-                    "rgba(16, 185, 129, 0.07)",
-                  ]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={StyleSheet.absoluteFill}
-                  pointerEvents="none"
-                />
-                <LinearGradient
-                  colors={["transparent", "rgba(16, 185, 129, 0.04)", "transparent"]}
-                  start={{ x: 0, y: 0.5 }}
-                  end={{ x: 1, y: 0.5 }}
-                  style={StyleSheet.absoluteFill}
-                  pointerEvents="none"
-                />
-              </>
-            )}
-            <View style={{ alignItems: "center", marginBottom: 8 }}>
-              <View style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: "rgba(255, 255, 255, 0.2)" }} />
+          <View style={{ flex: 1 }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingTop: 8, paddingBottom: 20 }}>
+              <AppText weight={BOLD} style={{ fontSize: 18, color: themeColors.text }}>
+                Contract Unit Settings
+              </AppText>
+              <TouchableOpacity onPress={() => contractUnitSheetRef.current?.close()} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                <FastImage source={REMOVE} style={{ width: 16, height: 16 }} tintColor={themeColors.text} resizeMode="contain" />
+              </TouchableOpacity>
             </View>
-            <View style={{ flex: 1, paddingHorizontal: 4 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 4, paddingBottom: 20 }}>
-                <AppText weight={BOLD} style={{ fontSize: 18, color: themeColors.text }}>
-                  Adjust Leverage
-                </AppText>
-                <TouchableOpacity onPress={() => setIsLeverageModalVisible(false)} style={{ padding: 4 }}>
-                  <FastImage
-                    source={closeIcon}
-                    resizeMode="contain"
-                    style={{ width: 15, height: 15 }}
-                    tintColor={themeColors.secondaryText}
-                  />
-                </TouchableOpacity>
-              </View>
-              <ScrollView showsVerticalScrollIndicator={false}>
-                {/* Pair Row */}
-                <AppText style={{ color: themeColors.secondaryText, fontSize: 13, marginBottom: 8 }}>Pair</AppText>
-                <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 20 }}>
-                  <CoinIcon
-                    coin={selectedCoin}
-                    style={{ width: 24, height: 24, borderRadius: 12, marginRight: 8 }}
-                  />
-                  <AppText weight={BOLD} style={{ fontSize: 16, color: themeColors.text }}>
-                    {(selectedCoin?.short_name || selectedCoin?.base_asset) ? `${selectedCoin.short_name || selectedCoin.base_asset}/${selectedCoin.margin_asset || selectedCoin.quote_asset || '—'}` : '—/—'}
-                  </AppText>
-                </View>
 
-                {/* Leverage Input with - / + and direct input */}
-                <AppText style={{ color: themeColors.secondaryText, fontSize: 14, marginBottom: 8 }}>Leverage</AppText>
-                <View
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {[
+                {
+                  name: `Amount (${currentBaseAsset})`,
+                  description: `Order size is entered in ${currentBaseAsset} (base asset).`,
+                },
+                {
+                  name: `Value (${currentQuoteAsset})`,
+                  description: `Order size is entered in ${currentQuoteAsset} (notional / margin asset).`,
+                },
+              ].map((item) => {
+                const isSelected = contractUnitDraft === item.name;
+                return (
+                  <TouchableOpacity
+                    key={item.name}
+                    activeOpacity={0.8}
+                    onPress={() => {
+                      setContractUnitDraft(item.name);
+                    }}
+                    style={{
+                      backgroundColor: isSelected
+                        ? (isDark ? "rgba(209, 170, 103, 0.10)" : "#FBF5EA")
+                        : 'transparent',
+                      borderWidth: isSelected ? 1.5 : 1,
+                      borderColor: isSelected
+                        ? colors.orangeTheme
+                        : (isDark ? "rgba(255, 255, 255, 0.08)" : (themeColors.themeBorderColor || "#e0e0e0")),
+                      borderRadius: 10,
+                      paddingHorizontal: 16,
+                      paddingVertical: 14,
+                      marginBottom: 16,
+                    }}
+                  >
+                    <AppText
+                      weight={SEMI_BOLD}
+                      style={{
+                        color: isSelected ? colors.orangeTheme : themeColors.text,
+                        fontSize: 15,
+                        marginBottom: 6,
+                      }}
+                    >
+                      {item.name}
+                    </AppText>
+                    <AppText
+                      style={{
+                        color: themeColors.secondaryText,
+                        fontSize: 12,
+                        lineHeight: 18,
+                      }}
+                    >
+                      {item.description}
+                    </AppText>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => {
+                if (contractUnit !== contractUnitDraft) {
+                  setSliderValue(0);
+                  setAmount('');
+                }
+                setContractUnit(contractUnitDraft);
+                contractUnitSheetRef.current?.close();
+              }}
+              style={{
+                height: 48,
+                backgroundColor: colors.orangeTheme,
+                borderRadius: 24,
+                alignItems: "center",
+                justifyContent: "center",
+                marginTop: 16,
+                marginBottom: 20,
+              }}
+            >
+              <AppText weight={BOLD} style={{ color: "#FFFFFF", fontSize: 16 }}>
+                Confirm
+              </AppText>
+            </TouchableOpacity>
+
+          </View>
+        </RBSheet>
+
+
+
+        <RBSheet
+          ref={tifSheetRef}
+          height={400}
+          animationType="slide"
+          keyboardAvoidingViewEnabled={false}
+          customModalProps={{ statusBarTranslucent: true }}
+          closeOnDragDown={true}
+          closeOnPressMask={true}
+          customStyles={{
+            container: {
+              backgroundColor: isDark ? colors.newThemeColor : (themeColors.background || "#FFFFFF"),
+              borderTopLeftRadius: 20,
+              borderTopRightRadius: 20,
+              paddingHorizontal: 20,
+            },
+            wrapper: {
+              backgroundColor: "#0006",
+            },
+            draggableIcon: {
+              backgroundColor: themeColors.themeBorderColor || "#ccc",
+              width: 40,
+            },
+          }}
+        >
+          <View style={{ flex: 1 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingBottom: 16 }}>
+              <AppText weight={SEMI_BOLD} style={{ fontSize: 18, color: themeColors.text }}>
+                TIF
+              </AppText>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 24 }}>
+              {[
+                { id: 'GTC', label: 'GTC (Good Till Cancelled)', desc: 'Remain in effect until fully filled or cancelled' },
+                { id: 'IOC', label: 'IOC (Immediate or Cancel)', desc: 'Fill all or part of the order immediately and cancel the remaining unfilled part' },
+                { id: 'FOK', label: 'FOK (Fill or Kill)', desc: 'Must be filled immediately, otherwise it will be cancelled' },
+              ].map(item => (
+                <TouchableOpacity
+                  key={item.id}
+                  onPress={() => {
+                    setTif(item.id);
+                    tifSheetRef.current?.close();
+                  }}
+                  activeOpacity={0.8}
                   style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    backgroundColor: isDark ? "rgba(255, 255, 255, 0.04)" : "rgba(0, 0, 0, 0.03)",
-                    borderWidth: 1,
-                    borderColor: isDark ? "rgba(255, 255, 255, 0.12)" : "#E5E5EA",
-                    paddingHorizontal: 12,
-                    paddingVertical: 8,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    backgroundColor: item.id === tif
+                      ? (isDark ? "rgba(209, 170, 103, 0.10)" : "#FBF5EA")
+                      : (isDark ? colors.themeElevationColor : themeColors.bg || (isDark ? '#1a1a1a' : '#f5f5f5')),
+                    padding: 16,
                     borderRadius: 12,
-                    marginBottom: 20,
+                    marginBottom: 12,
+                    borderWidth: 1,
+                    borderColor: tif === item.id ? colors.orangeTheme : 'transparent'
                   }}
                 >
-                  <TouchableOpacity
-                    onPress={() => {
-                      const current = Number(leverageDraft) || 1;
-                      setLeverageDraft(Math.max(1, current - 1));
-                    }}
-                    style={{ padding: 8, paddingHorizontal: 12 }}
-                  >
-                    <AppText weight={BOLD} style={{ fontSize: 20, color: themeColors.secondaryText }}>−</AppText>
-                  </TouchableOpacity>
-
-                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center" }}>
-                    <TextInput
-                      value={String(leverageDraft)}
-                      onChangeText={(text) => {
-                        const clean = text.replace(/[^0-9]/g, "");
-                        if (!clean) {
-                          setLeverageDraft("");
-                          return;
-                        }
-                        const num = Number(clean);
-                        const maxL = Number(selectedCoin?.max_leverage) || 125;
-                        if (num > maxL) {
-                          setLeverageDraft(maxL);
-                        } else {
-                          setLeverageDraft(num);
-                        }
-                      }}
-                      onBlur={() => {
-                        if (!leverageDraft || Number(leverageDraft) < 1) {
-                          setLeverageDraft(1);
-                        }
-                      }}
-                      keyboardType="number-pad"
-                      style={{
-                        fontSize: 18,
-                        fontWeight: "600",
-                        color: themeColors.text,
-                        textAlign: "center",
-                        padding: 0,
-                        margin: 0,
-                        includeFontPadding: false,
-                      }}
-                    />
-                    <AppText weight={SEMI_BOLD} style={{ fontSize: 18, color: themeColors.text, marginLeft: 0 }}>x</AppText>
+                  <View style={{ flex: 1, paddingRight: 12 }}>
+                    <AppText type={FOURTEEN} weight={SEMI_BOLD} style={{ marginBottom: 4, color: tif === item.id ? colors.orangeTheme : themeColors.text }}>{item.label}</AppText>
+                    <AppText type={TWELVE} color={themeColors.secondaryText}>{item.desc}</AppText>
                   </View>
+                  <View style={[styles.checkbox, tif === item.id && { backgroundColor: colors.orangeTheme, borderColor: colors.orangeTheme, alignItems: 'center', justifyContent: 'center' }]}>
+                    {tif === item.id && <FastImage source={tick} style={{ width: 10, height: 10 }} tintColor="#FFFFFF" resizeMode="contain" />}
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
+        </RBSheet>
 
-                  <TouchableOpacity
-                    onPress={() => {
-                      const maxL = Number(selectedCoin?.max_leverage) || 125;
-                      const current = Number(leverageDraft) || 1;
-                      setLeverageDraft(Math.min(maxL, current + 1));
-                    }}
-                    style={{ padding: 8, paddingHorizontal: 12 }}
-                  >
-                    <AppText weight={BOLD} style={{ fontSize: 20, color: themeColors.secondaryText }}>+</AppText>
-                  </TouchableOpacity>
-                </View>
+      </ScrollView>
 
-                {/* Quick selector pills */}
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, marginBottom: 28 }}>
-                  {getLeverageOptions(selectedCoin?.max_leverage || 125).map((x) => {
-                    const isSelected = Number(leverageDraft) === x;
-                    return (
-                      <TouchableOpacity
-                        key={`lev-${x}`}
-                        onPress={() => setLeverageDraft(x)}
-                        style={{
-                          paddingHorizontal: 16,
-                          paddingVertical: 10,
-                          borderRadius: 24,
-                          borderWidth: 1,
-                          borderColor: isSelected ? (colors.cyanTheme || '#0AA8C5') : (isDark ? "rgba(255,255,255,0.12)" : "#E5E5EA"),
-                          backgroundColor: isSelected ? 'rgba(10, 168, 197, 0.18)' : (isDark ? "rgba(255,255,255,0.05)" : "#F9F9FB"),
-                          alignItems: "center",
-                          minWidth: 54,
-                        }}
-                      >
-                        <AppText weight={isSelected ? BOLD : MEDIUM} style={{ color: isSelected ? (colors.cyanTheme || '#0AA8C5') : themeColors.text, fontSize: 14 }}>
-                          {x}x
-                        </AppText>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
+      {/* Adjust Leverage Modal — mirrors web futures_trade/MarginLeverageModal */}
+      {(() => {
+        const maxL = Number(selectedCoin?.max_leverage) || 125;
+        const leverageTiers = selectedCoin?.leverage_tiers || [];
+        const balanceToUse = futuresAvailable;
+        const stats = computeFuturesLeverageStats({
+          availableBalance: balanceToUse,
+          leverage: leverageDraft,
+          maxLeverage: maxL,
+          leverageTiers,
+        });
 
-                {/* Info Rows */}
-                <View style={{ marginBottom: 20 }}>
-                  {(() => {
-                    const balanceToUse = Number(futuresData?.balance?.available_balance ?? usdtFuturesWallet?.balance ?? 0) || 0;
-                    const maxL = Number(selectedCoin?.max_leverage) || 125;
-                    const currentLev = Math.min(Math.max(1, Number(leverageDraft) || 1), maxL);
-                    const stats = computeFuturesLeverageStats({
-                      availableBalance: balanceToUse,
-                      leverage: currentLev,
-                      maxLeverage: maxL,
-                      leverageTiers: selectedCoin?.leverage_tiers || [],
-                    });
+        const fmt = (value) => {
+          const tickSize = selectedCoin?.tick_size;
+          const precision = tickSize === undefined || tickSize === null ? 8 : getDecimalPlaces(tickSize);
+          const finalValue = Number(value)?.toFixed(precision)?.replace(/\.?0+$/, '');
+          const result = finalValue?.replace(/^0\.0*/, '');
+          const decimalPart = finalValue?.split('.')[1];
+          if (!decimalPart) return finalValue;
+          let zeroCount = 0;
+          for (const ch of decimalPart) {
+            if (ch === '0') zeroCount++;
+            else break;
+          }
+          if (zeroCount > 4 || value < 1e-7) return `0.0{${zeroCount}}${result}`;
+          return finalValue;
+        };
 
-                    const fmt = (n, dp = 2) => {
-                      const x = Number(n);
-                      return Number.isFinite(x) ? x.toLocaleString("en-US", { maximumFractionDigits: dp, minimumFractionDigits: 0 }) : "0";
-                    };
+        const markPriceNum =
+          Number(price) ||
+          Number(liveCoin?.last_price) ||
+          Number(liveCoin?.mark_price) ||
+          Number(selectedCoin?.mark_price) ||
+          null;
+        const maxNotional = stats.maxNotionalAtLev;
+        const maxQty = getMaxQuantityAtLeverage(leverageTiers, leverageDraft, markPriceNum);
+        let maxPosLabel = '—';
+        if (maxNotional === Infinity) {
+          maxPosLabel = 'No cap';
+        } else if (Number.isFinite(markPriceNum) && markPriceNum > 0 && maxQty != null) {
+          maxPosLabel = `${fmt(maxQty)} ${currentBaseAsset} (≈ ${fmt(maxNotional)} ${currentQuoteAsset})`;
+        } else if (Number.isFinite(maxNotional)) {
+          maxPosLabel = `${fmt(maxNotional)} ${currentQuoteAsset}`;
+        }
 
-                    const maxNotional = stats.maxNotionalAtLev;
-                    const markPriceNum = Number(liveCoin?.mark_price) || 0;
-                    let maxPosLabel = "—";
-
-                    if (Number.isFinite(maxNotional) && maxNotional === Infinity) {
-                      maxPosLabel = "No cap";
-                    } else if (Number.isFinite(maxNotional) && maxNotional === 0) {
-                      maxPosLabel = "—";
-                    } else if (Number.isFinite(markPriceNum) && markPriceNum > 0) {
-                      const maxQty = maxNotional / markPriceNum;
-                      maxPosLabel = `${fmt(maxQty, 8)} ${selectedCoin?.base_asset || 'BTC'} (≈ ${fmt(maxNotional)} ${selectedCoin?.margin_asset || 'USDT'})`;
-                    } else if (Number.isFinite(maxNotional) && maxNotional !== Infinity) {
-                      maxPosLabel = `≈ ${fmt(maxNotional)} ${selectedCoin?.margin_asset || 'USDT'}`;
-                    }
-
-                    const quoteSymbol = selectedCoin?.margin_asset || 'USDT';
-
-                    return [
-                      { label: "Allow to Open", value: `${fmt(stats.allowToOpen)} ${quoteSymbol}` },
-                      { label: "Maximum Borrowable", value: `${fmt(stats.maximumBorrowable)} ${quoteSymbol}` },
-                      { label: "Maximum Leverage", value: `${stats.maxLeverage}x >` },
-                      { label: "Current Loan Limit", value: stats.currentLoanLimit != null ? `${fmt(stats.currentLoanLimit)} ${quoteSymbol}` : `0 ${quoteSymbol}` },
-                      { label: `Max position at ${currentLev}x`, value: maxPosLabel },
-                    ].map((row, idx) => (
-                      <View key={idx} style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14 }}>
-                        <AppText style={{ color: themeColors.secondaryText, fontSize: 14 }}>{row.label}</AppText>
-                        <AppText weight={SEMI_BOLD} style={{ color: themeColors.text, fontSize: 14 }}>{row.value}</AppText>
-                      </View>
-                    ));
-                  })()}
-                </View>
-
-                {/* Warning Text */}
-                <View style={{ marginBottom: 10 }}>
-                  <AppText style={{ color: '#FF7A00', fontSize: 14, marginTop: 4, marginBottom: 20, lineHeight: 20 }}>
-                    The current available margin ≤ 0. You can increase the leverage or add margin.
-                  </AppText>
-                </View>
-              </ScrollView>
-
-              {/* Confirm Button */}
-              <Button
-                title="Confirm"
-                onPress={() => {
-                  const maxL = Number(selectedCoin?.max_leverage) || 125;
-                  const finalLev = Math.min(Math.max(1, Number(leverageDraft) || 1), maxL);
-                  setMarginLeverage(finalLev);
-                  setIsLeverageModalVisible(false);
-                  rbSheetMarginLeverage.current?.close();
-                }}
-                containerStyle={{
-                  marginTop: 12,
-                  marginBottom: 8,
-                  height: 48,
-                  borderRadius: 24,
-                  backgroundColor: colors.cyanTheme || '#0AA8C5',
-                }}
-                titleStyle={{
-                  color: '#FFFFFF',
-                  fontWeight: '700',
-                  fontSize: 16,
-                }}
+        return (
+          <AdjustLeverageSheet
+            visible={isLeverageModalVisible}
+            onClose={closeLeverageSheet}
+            isDark={isDark}
+            fieldLabel="Pair"
+            coinIcon={<CoinIcon coin={selectedCoin} style={{ width: 24, height: 24, borderRadius: 12 }} />}
+            coinLabel={currentBaseAsset && currentQuoteAsset ? `${currentBaseAsset}/${currentQuoteAsset}` : '—/—'}
+            scrollEnabled={!isLeverageSliding}
+            slider={(
+              <FuturesLeverageSlider
+                value={leverageDraft}
+                onChange={setLeverageDraft}
+                onSlidingChange={setIsLeverageSliding}
+                maxLeverage={maxL}
+                isDark={isDark}
+                themeColors={themeColors}
               />
-            </View>
-          </TouchableOpacity>
-        </TouchableOpacity>
-      </Modal>
+            )}
+            notes={[
+              `Maximum position at current leverage: ${maxPosLabel}`,
+              'Please note that leverage changing will also apply for open positions and open orders.',
+              'Selecting higher leverage increases your liquidation risk. Always manage your risk levels.',
+            ]}
+            warning={balanceToUse <= 0 ? 'The current available margin ≤ 0. You can increase the leverage or add margin.' : ''}
+            busy={isSavingLeverage}
+            confirmLabel={isSavingLeverage ? 'Saving…' : 'Confirm'}
+            onConfirm={confirmLeverage}
+          >
+            <TouchableOpacity
+              activeOpacity={0.8}
+              disabled={isSavingLeverage}
+              onPress={openBatchAdjustDrawer}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                marginTop: 8,
+                paddingVertical: 12,
+                paddingHorizontal: 2,
+                borderTopWidth: 1,
+                borderTopColor: isDark ? 'rgba(255, 255, 255, 0.08)' : '#ECECEE',
+              }}
+            >
+              <AppText weight={SEMI_BOLD} style={{ fontSize: 13.5, color: isDark ? '#EAECEF' : '#14161A' }}>
+                Default leverage & margin mode
+              </AppText>
+              <AppText weight={MEDIUM} style={{ fontSize: 13, color: isDark ? '#848E9C' : '#9A9DA3' }}>
+                {batchAdjustTrail || (batchAdjustActive ? 'On' : 'Off')} ›
+              </AppText>
+            </TouchableOpacity>
+          </AdjustLeverageSheet>
+        );
+      })()}
 
       {/* Order Type Modal (Native 0-lag slide) */}
       <Modal
@@ -3651,7 +3544,7 @@ const FuturesUI = () => {
           onPress={() => setIsOrderTypeModalVisible(false)}
           style={{
             flex: 1,
-            backgroundColor: "rgba(0,0,0,0.6)",
+            backgroundColor: "#0006",
             justifyContent: "flex-end",
           }}
         >
@@ -3659,90 +3552,45 @@ const FuturesUI = () => {
             activeOpacity={1}
             onPress={(e) => e?.stopPropagation?.()}
             style={{
-              backgroundColor: "transparent",
+              backgroundColor: isDark ? colors.newThemeColor : (themeColors.background || "#FFFFFF"),
               height: Math.min(540, Dimensions.get("window").height * 0.58),
-              borderTopLeftRadius: 24,
-              borderTopRightRadius: 24,
-              borderTopWidth: 1,
-              borderLeftWidth: 1,
-              borderRightWidth: 1,
-              borderColor: isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.08)",
+              borderTopLeftRadius: 20,
+              borderTopRightRadius: 20,
               paddingHorizontal: 16,
               paddingTop: 12,
               paddingBottom: 8,
-              overflow: "hidden",
             }}
           >
-            <BlurView
-              style={StyleSheet.absoluteFill}
-              blurType="light"
-              blurAmount={20}
-              reducedTransparencyFallbackColor="#111214"
-            />
-            <View style={[StyleSheet.absoluteFill, { backgroundColor: isDark ? "rgba(10, 12, 16, 0.68)" : "rgba(255, 255, 255, 0.85)" }]} />
-            {isDark && (
-              <>
-                <LinearGradient
-                  colors={[
-                    "rgba(16, 185, 129, 0.10)",
-                    "rgba(6, 182, 212, 0.04)",
-                    "rgba(16, 185, 129, 0.02)",
-                    "rgba(16, 185, 129, 0.07)",
-                  ]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={StyleSheet.absoluteFill}
-                  pointerEvents="none"
-                />
-                <LinearGradient
-                  colors={["transparent", "rgba(16, 185, 129, 0.04)", "transparent"]}
-                  start={{ x: 0, y: 0.5 }}
-                  end={{ x: 1, y: 0.5 }}
-                  style={StyleSheet.absoluteFill}
-                  pointerEvents="none"
-                />
-              </>
-            )}
-            <View style={{ alignItems: "center", marginBottom: 8 }}>
-              <View style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: "rgba(255, 255, 255, 0.2)" }} />
-            </View>
             <View style={{ flex: 1 }}>
               <View
                 style={{
                   flexDirection: "row",
-                  alignItems: "flex-start",
                   justifyContent: "space-between",
-                  marginBottom: 14,
-                  paddingBottom: 4,
+                  alignItems: "center",
+                  paddingTop: 4,
+                  paddingBottom: 6,
                 }}
               >
-                <View style={{ flex: 1 }}>
-                  <AppText weight={BOLD} style={{ fontSize: 20, color: themeColors.text }}>
-                    Order Type
-                  </AppText>
-                  <AppText
-                    weight={MEDIUM}
-                    style={{
-                      fontSize: 13,
-                      color: isDark ? "#8E95A3" : "#6B7280",
-                      marginTop: 4,
-                    }}
-                  >
-                    Choose how you want to place your order
-                  </AppText>
-                </View>
+                <AppText weight={BOLD} style={{ fontSize: 18, color: themeColors.text }}>
+                  Order Type
+                </AppText>
                 <TouchableOpacity
                   onPress={() => setIsOrderTypeModalVisible(false)}
-                  hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-                  style={{
-                    padding: 4,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  style={{ padding: 6 }}
                 >
-                  <X color={isDark ? "#9CA3AF" : themeColors.text} size={20} strokeWidth={2} />
+                  <X color={themeColors.secondaryText} size={16} strokeWidth={2} />
                 </TouchableOpacity>
               </View>
+              <AppText
+                style={{
+                  color: themeColors.secondaryText,
+                  fontSize: 13,
+                  marginBottom: 16,
+                }}
+              >
+                Choose how you want to place your order
+              </AppText>
 
               <ScrollView
                 style={{ flex: 1 }}
@@ -3751,12 +3599,12 @@ const FuturesUI = () => {
               >
                 {/* BASIC SECTION */}
                 <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 8, marginTop: 4 }}>
-                  <Gem color="#F59E0B" size={14} strokeWidth={2.5} />
+                  <Gem color={colors.orangeTheme} size={14} strokeWidth={2.5} />
                   <AppText
                     weight={SEMI_BOLD}
                     style={{
                       fontSize: 13,
-                      color: "#F59E0B",
+                      color: colors.orangeTheme,
                       marginLeft: 8,
                       letterSpacing: 1,
                     }}
@@ -3768,12 +3616,12 @@ const FuturesUI = () => {
 
                 {/* CONDITIONAL SECTION */}
                 <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 8, marginTop: 12 }}>
-                  <Gem color="#3B82F6" size={14} strokeWidth={2.5} />
+                  <Gem color={colors.orangeTheme} size={14} strokeWidth={2.5} />
                   <AppText
                     weight={SEMI_BOLD}
                     style={{
                       fontSize: 13,
-                      color: "#3B82F6",
+                      color: colors.orangeTheme,
                       marginLeft: 8,
                       letterSpacing: 1,
                     }}
@@ -3860,52 +3708,15 @@ const styles = StyleSheet.create({
   },
   mainContent: {
     flexDirection: 'row',
-    paddingHorizontal: 12,
+    paddingHorizontal: 16,
   },
   leftColumn: {
-    flex: 1.05,
-    paddingRight: 6,
+    flex: 0.4,
+    paddingRight: 10,
   },
   rightColumn: {
-    flex: 0.95,
-    paddingLeft: 6,
-  },
-  pairBlock: {
-    justifyContent: "center",
-  },
-  pairTitle: {
-    fontSize: 22,
-    letterSpacing: -0.2,
-  },
-  changeText: {
-    fontSize: 13,
-    marginTop: 3,
-  },
-  rightGroup: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  badgeContainer: {
-    alignItems: "center",
-    marginRight: 14,
-  },
-  mmBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  iconGroup: {
-    flexDirection: "row",
-    borderRadius: 22,
-    padding: 3,
-    alignItems: "center",
-  },
-  iconWrapper: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 18,
-    justifyContent: "center",
-    alignItems: "center",
+    flex: 0.7,
+    paddingLeft: 10,
   },
   dashedUnderline: {
     borderBottomWidth: 1,
@@ -3915,6 +3726,16 @@ const styles = StyleSheet.create({
   },
   fundingRow: {
     marginBottom: 16,
+  },
+  fundingTickerWrap: {
+    marginBottom: 10,
+  },
+  feeRateBox: {
+    marginTop: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 4,
+    gap: 4,
   },
   obHeader: {
     flexDirection: 'row',
@@ -4205,4 +4026,22 @@ const styles = StyleSheet.create({
     borderRadius: 30,
     marginBottom: 12,
   }
+});
+
+const FIELD_ERROR_COLOR = '#f6465d';
+
+const fieldErrorStyles = StyleSheet.create({
+  error: {
+    color: FIELD_ERROR_COLOR,
+    fontSize: 11,
+    lineHeight: 15,
+    marginTop: 4,
+    marginHorizontal: 2,
+  },
+  hint: {
+    fontSize: 10,
+    lineHeight: 14,
+    marginTop: 4,
+    marginHorizontal: 2,
+  },
 });
